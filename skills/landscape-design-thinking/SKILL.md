@@ -44,10 +44,14 @@ Decompose every site plan into 5 distinct layers:
 - **Canopy Silhouettes**: Give tall palms and specimen trees faithful proportions and rhythmic 6–7m spacing using unified `CozyTrees v2.0` (`createCozyTreeGroup`).
 - **Elevation Discipline**: Stagger overlapping slab tops by ≥25–40mm cleanly (e.g., road `0.20`, civic stone `0.25`, lawn `0.26`, stepped pedestal `0.30+`) with zero coplanar overlap and zero curb gaps.
 
-### 4. Mandatory Verification Matrix
+### 4. Mandatory Verification Matrix & Fast 1-Pass Road-XRay Triage
 Never sign off a landscape refinement until you visually inspect **3 pairs** side by side:
 1. `[Winter Satellite Crop | 3D Top-Down]` → geometry, symmetry, zero stubs, zero stray trees inside open plazas.
 2. `[Real Aerial Panorama | 3D 3/4 Oblique]` → paving color/tone unity, crescent drive continuity, canopy enclosure, openness of ceremonial plaza.
 3. `[Real Ground Panorama | 3D Eye-Level]` → pedestal/hedge/tree silhouette, human scale, curb & seam cleanliness.
+
+**Fast 1-Pass Road-XRay Triage (Never Whack-a-Mole One Defect Per Round)**:
+- Run `road-xray --isolated` with all streaming/deferred zones flushed (`flushAllDeferredZones()`) and inspect **22m Junction Work Orders (`junctionTickets`) + per-defect culprit mesh names (`culprits`)** first.
+- Bucket all defects in 2 minutes and fix the whole batch in ONE pass before re-scanning: **(A) Material/Naming false positives** (explicit semantic `.name` on shared dark-brick/road/curb materials, `userData.campusTreeAux` on tree-pit soil, clean names on bollards/turnstiles/boom-arms/cars, never reuse curb material for buried sidewalk pedestals); **(B) Entrance landing closure** (`≥2.4m` granite pedestrian forecourt where a courtyard drive meets a main doorway); **(C) True dead-end stubs** (connect per winter satellite, remove, or convert to `2.6m` filleted footway); **(D) Generator/contour upgrades** (`≥3` similar curb breaks/protrusions → `0.125m` real-asphalt contour auto-punching + inner-aligned sidewalks at `pos + dir*0.125`, or 2D planar-partition `campus-site-compiler.js`).
 
 Plus all automated gates (`npm run verify`, `npm run hygiene`, `flicker_gate.mjs`, `road_xray_gate.mjs`, building accessibility `≤5.0m`, `CONSOLE_ERRORS: 0`).
