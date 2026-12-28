@@ -37,6 +37,7 @@
     "fidelity-gate": "node packages/workflow-tools/src/campus_cli.mjs fidelity-gate --campus=starter-template",
     "fast-gate": "node packages/workflow-tools/src/campus_cli.mjs fast-gate --campus=starter-template",
     "road-xray": "node packages/workflow-tools/src/campus_cli.mjs road-xray --campus=starter-template",
+    "export-cocreator-kit": "node packages/workflow-tools/src/campus_cli.mjs export-cocreator-kit",
     "audit-seams": "node packages/workflow-tools/src/verify_shot.mjs --campus=starter-template --audit-seams --no-hud",
     "check:starter": "node packages/workflow-tools/src/campus_cli.mjs check --campus=starter-template --all-gates"
   },

@@ -1056,7 +1056,7 @@ export function createPrefabKitBuilder(parent, {
       const ez = halfL * s + halfW * c;
       addCollider(x - ex, x + ex, z - ez, z + ez);
     }
-    standardFlowerBeds.push({ x, z, length, width, style });
+    standardFlowerBeds.push({ x, z, length, width, rotY, style });
     placedCount++;
   }
 
