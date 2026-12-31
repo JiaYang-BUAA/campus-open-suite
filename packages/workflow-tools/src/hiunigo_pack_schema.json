@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "hiunigo-pack v1 Co-Creator Campus Asset Manifest",
+  "version": "hiunigo-pack/1.0",
+  "required": ["schemaVersion", "campusId", "displayName", "layerMode", "bounds", "asset"],
+  "layerModes": {
+    "buildings_only": "推荐默认模式：平台 100% 独占 Layer 0/1（道路/道牙/人行道/草坪/60Hz水面/标准树/载具），共创包仅提交 Layer 2 语义建筑、地标、展品与交互锚点。",
+    "hybrid_legacy": "存量整校 GLB 兼容模式（如沙河 V5）：允许通过 legacyRules 将已有材质/节点映射到平台语义层，但仍强制过合规剥离、标准模板替换、road-xray 与 golden-gate。"
+  },
+  "semanticMaterials": {
+    "hiu_mat:lawn": "替换为平台共享水彩草坪 CAMPUS_LAWN_MAT",
+    "hiu_mat:hedge": "替换为平台共享立体绿篱 CAMPUS_HEDGE_MAT",
+    "hiu_mat:asphalt": "替换为平台共享车行沥青 CAMPUS_ASPHALT_MAT（仅 hybrid_legacy 合法）",
+    "hiu_mat:plaza_stone": "步行广场/铺装花岗岩（自动注入无UV世界空间水彩砖缝，绝不误判沥青）",
+    "hiu_mat:wall_warm": "建筑外墙/暖石材/浅灰立面（自动注入世界空间水彩微像素+勒脚AO）",
+    "hiu_mat:brick_warm": "红砖/陶土墙面（自动注入0.28x0.56m工字水彩砖缝）",
+    "hiu_mat:roof_slate": "建筑屋面/坡顶（自动防共面 polygonOffset + 世界空间屋面肌理）",
+    "hiu_mat:window_glass": "物理建筑窗墙（强制哑光 roughness=0.78, metalness=0, _isWindowGlass=true 接入#764三时段天空玻璃）",
+    "hiu_mat:skylight_glass": "采光天窗/玻璃雨棚（_isSkylightGlass=true）",
+    "hiu_mat:water:<id>": "动态水体平面（自动注册至平台 60Hz 实时平面镜面反射控制器）",
+    "hiu_mat:metal_trim": "深色铝框/金属雕塑（自动限幅防死黑与闪点）",
+    "hiu_mat:compliance_strip": "入库自动剥离（校徽/商业Logo/书法/违禁牌面）"
+  },
+  "semanticSlots": {
+    "hiu_slot:tree:<species>": "提取(x,y,z,scale,species)交由平台 CozyTrees v2.0 渲染，移除原树网格（species: auto|ginkgo|huai|haitang|willow|cypress|pine）",
+    "hiu_slot:shrub": "提取(x,y,z,scale)交由平台 LushShrubs 模板渲染",
+    "hiu_slot:bench": "提取(x,y,z,rotY)交由平台 addCampusBenchesBatch 重建为可按 F 坐下长椅",
+    "hiu_slot:bike": "提取(x,y,z,yaw)交由平台 addCampusBikesBatch 转为可按 F 骑行单车",
+    "hiu_slot:scooter": "提取(x,y,z,yaw)交由平台 addCampusBikesBatch 转为可按 F 骑行电摩",
+    "hiu_slot:lamp:<kind>": "保留原灯杆并提取灯头世界坐标，夜间/黄昏自动点亮暖光晕（kind: street|garden|bollard|cluster|flood）",
+    "hiu_slot:placard:<id>": "保留实体展签并提取交互导览坐标",
+    "hiu_slot:state:<group>:<stateName>": "注册多态显隐组（如 skymirror:filled / skymirror:drained）",
+    "hiu_slot:ground_strip": "标明仅供建模参考的外部地盘，入库时自动剥离交由平台 Layer 0/1 编译"
+  },
+  "budgets": {
+    "maxFileSizeMB": 15,
+    "maxTotalTriangles": 1200000,
+    "maxSingleMeshTriangles": 450000,
+    "maxMaterials": 120,
+    "maxRawExternalTextures": 32
+  },
+  "forbiddenCompliancePatterns": [
+    "\\b(cctv|camera|surveillance|face_?terminal|card_?reader|access_?box)\\b",
+    "\\b(hydrant|extinguisher|fire_?hose|evacuation_?map|pump_?connector)\\b",
+    "\\b(power_?box|meter_?box|substation|transformer_?room|switchgear|utility_?shaft)\\b",
+    "\\b(logo|trademark|starbucks|luckin|kfc|mcdonald|nike|adidas|apple_?store)\\b",
+    "\\b(rooftop_?ac|cooling_?tower|solar_?panel|water_?heater|exhaust_?duct|hvac_?unit)\\b"
+  ]
+}

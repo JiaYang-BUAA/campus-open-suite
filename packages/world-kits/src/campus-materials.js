@@ -284,6 +284,7 @@ function _createCampusAsphaltGritTex() {
 const _campusAsphaltGritTex = _createCampusAsphaltGritTex();
 
 export const CAMPUS_ASPHALT_MAT = new THREE.MeshStandardMaterial({
+  name: 'Campus_Asphalt_Road',
   color: CAMPUS_PALETTE.asphalt,
   roughness: 0.89,
   metalness: 0.0,
@@ -486,6 +487,7 @@ function applyUltraRoadMarkingWear(mat, cacheKey) {
 }
 
 export const CAMPUS_ROAD_WHITE_MAT = new THREE.MeshStandardMaterial({
+  name: 'road_white_marking',
   color: 0xf0f3f7,
   roughness: 0.76,
   metalness: 0.0,
@@ -496,6 +498,7 @@ export const CAMPUS_ROAD_WHITE_MAT = new THREE.MeshStandardMaterial({
 applyUltraRoadMarkingWear(CAMPUS_ROAD_WHITE_MAT, 'campus_road_white_ultra_v1');
 
 export const CAMPUS_ROAD_YELLOW_MAT = new THREE.MeshStandardMaterial({
+  name: 'road_yellow_marking',
   color: 0xf2bf2e,
   roughness: 0.76,
   metalness: 0.0,
@@ -506,6 +509,7 @@ export const CAMPUS_ROAD_YELLOW_MAT = new THREE.MeshStandardMaterial({
 applyUltraRoadMarkingWear(CAMPUS_ROAD_YELLOW_MAT, 'campus_road_yellow_ultra_v1');
 
 export const CAMPUS_SIDEWALK_MAT = new THREE.MeshStandardMaterial({
+  name: 'Campus_Sidewalk_Gray',
   color: CAMPUS_PALETTE.sidewalk,
   roughness: 0.88,
   metalness: 0.0,
@@ -575,10 +579,11 @@ function _createCampusDarkBrickWalkTex() {
 }
 const _campusDarkBrickTex = _createCampusDarkBrickWalkTex();
 export const CAMPUS_DARK_BRICK_WALK_MAT = _campusDarkBrickTex
-  ? new THREE.MeshStandardMaterial({ map: _campusDarkBrickTex, roughness: 0.88, metalness: 0.0 })
+  ? new THREE.MeshStandardMaterial({ name: 'Campus_DarkBrick_Sidewalk', map: _campusDarkBrickTex, roughness: 0.88, metalness: 0.0 })
   : CAMPUS_SIDEWALK_MAT;
 
 export const CAMPUS_PLAZA_STONE_MAT = new THREE.MeshStandardMaterial({
+  name: 'Campus_Plaza_Stone',
   color: CAMPUS_PALETTE.plazaStone,
   roughness: 0.86,
   metalness: 0.0,
@@ -591,12 +596,14 @@ export const CAMPUS_RED_BRICK_MAT = new THREE.MeshStandardMaterial({
 });
 
 export const CAMPUS_CURB_GRAY_MAT = new THREE.MeshStandardMaterial({
+  name: 'Campus_Curb_Gray',
   color: CAMPUS_PALETTE.curbGray,
   roughness: 0.84,
   metalness: 0.0,
 });
 
 export const CAMPUS_CURB_YELLOW_MAT = new THREE.MeshStandardMaterial({
+  name: 'Campus_Curb_Yellow',
   color: CAMPUS_PALETTE.curbYellow,
   roughness: 0.74,
   metalness: 0.0,
@@ -2891,6 +2898,7 @@ export const XYL_CROSSING_PAD_MAT = new THREE.MeshStandardMaterial({
 
 // 抗闪烁标线共享材质（带 polygonOffset，杜绝贴地薄标线斜视角共面闪烁）
 export const XYL_ROAD_MARKING_WHITE_MAT = new THREE.MeshStandardMaterial({
+  name: 'road_white_marking',
   color: 0xf0f3f7,
   roughness: 0.76,
   metalness: 0.0,
@@ -2901,6 +2909,7 @@ export const XYL_ROAD_MARKING_WHITE_MAT = new THREE.MeshStandardMaterial({
 applyUltraRoadMarkingWear(XYL_ROAD_MARKING_WHITE_MAT, 'xyl_road_white_ultra_v1');
 
 export const XYL_ROAD_MARKING_YELLOW_MAT = new THREE.MeshStandardMaterial({
+  name: 'road_yellow_marking',
   color: 0xf2bf2e,
   roughness: 0.76,
   metalness: 0.0,

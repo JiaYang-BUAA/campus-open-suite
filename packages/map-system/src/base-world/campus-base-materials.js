@@ -1,7 +1,7 @@
 /**
  * 全站通用高校 Stage 3A 基座共享材质谱系（maps/_shared/campus-base-materials.js）
  *
- * 100% 复用全站统一单例材质与水彩像素预设，严格遵守 AGENTS.md 与 verify_demo3d.js 硬红线：
+ * 100% 复用学院路 / 清华 / 北大统一单例材质与水彩像素预设，严格遵守 AGENTS.md 与 verify_demo3d.js 硬红线：
  *   - 草坪与湖岛草坪统一复用 CAMPUS_LAWN_MAT（0.30m 像素点 + 黄白小花点）；
  *   - 绿篱统一复用 CAMPUS_HEDGE_MAT（receiveShadow=false）；
  *   - 主车行道沥青与路缘统一复用 CAMPUS_ASPHALT_MAT / CAMPUS_CURB_GRAY_MAT；

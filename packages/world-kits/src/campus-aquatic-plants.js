@@ -288,3 +288,260 @@ export function addCampusAquaticFloraBatch(parent, specs = [], {
   }
   return group;
 }
+
+/**
+ * 通用湖泊/河道岸际水草、香蒲芦苇与浅湾荷花自动采样器（供全站共享基座与精雕校复用）
+ * - 沿真实湖岸与湖心岛多边形按自然聚落节律（~55% 成丛生长 + ~45% 开阔倒影呼吸口）布设：
+ *   1. 水际紧贴（0.28..0.72m）：wetland_grass 鲜亮水彩三角水草簇；
+ *   2. 浅水弯段（0.65..1.35m）：reed 绿园同源香蒲/芦苇丛；
+ *   3. 宽阔静水湾（2.0..3.8m，仅 >450m² 湖泊点缀）：lotus / waterlily 翠绿荷叶粉白莲花；
+ * - 严格校验所有点落于真实水面内且距跨水桥梁 ≥ 3.6m，硬控单校总量 ≤ maxSpecs 保障极速合批。
+ */
+export function generateLakeShoreAquaticSpecs({
+  waterRecords = [],
+  waterways = [],
+  bridges = [],
+  isInWaterBody = null,
+  focusPos = null,
+  seed = 17,
+  maxSpecs = 560,
+} = {}) {
+  const specs = [];
+  const rawSeed = typeof seed === 'string'
+    ? Array.from(seed).reduce((acc, ch) => ((acc * 33) ^ ch.charCodeAt(0)) >>> 0, 5381)
+    : (Number(seed) || 17);
+  const rand = _seeded(rawSeed % 100000);
+  const fx = Array.isArray(focusPos) ? Number(focusPos[0] || 0) : (Number(focusPos?.x) || 0);
+  const fz = Array.isArray(focusPos) ? Number(focusPos[1] || 0) : (Number(focusPos?.z) || 0);
+
+  const distPtSeg = (px, pz, ax, az, bx, bz) => {
+    const dx = bx - ax, dz = bz - az;
+    const l2 = dx * dx + dz * dz;
+    if (l2 < 1e-10) return Math.hypot(px - ax, pz - az);
+    const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / l2));
+    return Math.hypot(px - (ax + t * dx), pz - (az + t * dz));
+  };
+  const nearBridge = (px, pz, margin = 3.6) => {
+    for (let i = 0; i < bridges.length; i++) {
+      const br = bridges[i];
+      if (distPtSeg(px, pz, br.x0, br.z0, br.x1, br.z1) <= (br.w || 4.0) * 0.5 + margin) return true;
+    }
+    return false;
+  };
+  const polyAreaAbs = (poly) => {
+    let a = 0;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      a += (poly[j][0] + poly[i][0]) * (poly[j][1] - poly[i][1]);
+    }
+    return Math.abs(a) * 0.5;
+  };
+  const isSafeWater = (px, pz, pad = 0.20) => {
+    if (typeof isInWaterBody !== 'function') return true;
+    if (!isInWaterBody(px, pz, 0)) return false;
+    if (pad <= 0.05) return true;
+    return (
+      isInWaterBody(px + pad, pz, 0) &&
+      isInWaterBody(px - pad, pz, 0) &&
+      isInWaterBody(px, pz + pad, 0) &&
+      isInWaterBody(px, pz - pad, 0)
+    );
+  };
+
+  // 按面积 × 距核心区近度排序：优先保障前 2 座核心主湖饱满水草密度，绝不被远端长水沟摊薄！
+  const rankedLakes = (waterRecords || [])
+    .filter((wb) => Array.isArray(wb?.shore) && wb.shore.length >= 3)
+    .map((wb, origIdx) => {
+      const area = polyAreaAbs(wb.shore);
+      const cx = wb.bbox ? (wb.bbox.minX + wb.bbox.maxX) * 0.5 : 0;
+      const cz = wb.bbox ? (wb.bbox.minZ + wb.bbox.maxZ) * 0.5 : 0;
+      const dist = Math.hypot(cx - fx, cz - fz);
+      return { wb, area, origIdx, score: area / (1.0 + dist / 260.0) };
+    })
+    .filter((rec) => rec.area >= 40)
+    .sort((a, b) => b.score - a.score);
+
+  const primaryClusters = [];
+  const secondaryClusters = [];
+  const lotusSpecs = [];
+  const lotusPlaced = [];
+  let seqIdx = 0;
+
+  const sampleClosedRing = (ring, lakeArea, lakeIdx, isIsland, isPrimary) => {
+    if (!Array.isArray(ring) || ring.length < 3) return;
+    let ringPerim = 0;
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i], b = ring[(i + 1) % ring.length];
+      ringPerim += Math.hypot(b[0] - a[0], b[1] - a[1]);
+    }
+    const step = isPrimary
+      ? Math.max(3.2, Math.min(5.2, ringPerim / 56))
+      : Math.max(5.0, Math.min(9.0, ringPerim / 24));
+    const targetList = isPrimary ? primaryClusters : secondaryClusters;
+    const rhythmCut = isPrimary ? -0.22 : -0.06;
+
+    let accum = 0;
+    let distAlong = 0;
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i], b = ring[(i + 1) % ring.length];
+      const segLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (segLen < 0.2) continue;
+      const ux = (b[0] - a[0]) / segLen;
+      const uz = (b[1] - a[1]) / segLen;
+      let cursor = accum;
+      while (cursor < segLen) {
+        const px = a[0] + ux * cursor;
+        const pz = a[1] + uz * cursor;
+        const dTotal = distAlong + cursor;
+        cursor += step;
+        seqIdx++;
+        if (nearBridge(px, pz, 3.6)) continue;
+
+        // 有机聚落节律（~18m 周期）：主湖 ~60% 岸段饱满成丛，留出 ~40% 清爽倒影水岸
+        const rhythm = Math.sin(dTotal * 0.34 + lakeIdx * 1.9 + (isIsland ? 1.1 : 0))
+                     + 0.36 * Math.cos(dTotal * 0.71 + lakeIdx * 0.7);
+        if (rhythm < rhythmCut) continue;
+
+        let inX = -uz, inZ = ux;
+        if (!isSafeWater(px + inX * 0.70, pz + inZ * 0.70, 0.05)) {
+          inX = -inX; inZ = -inZ;
+          if (!isSafeWater(px + inX * 0.70, pz + inZ * 0.70, 0.05)) continue;
+        }
+
+        const r1 = rand(), r2 = rand(), r3 = rand();
+        const grp = [];
+        const tuftN = rhythm > 0.36 ? 4 : 3;
+        for (let ti = 0; ti < tuftN; ti++) {
+          const along = (ti - (tuftN - 1) * 0.5) * (0.76 + r1 * 0.36);
+          const dGrass = 0.44 + (ti % 2) * 0.26 + rand() * 0.32;
+          const gx = px + ux * along + inX * dGrass;
+          const gz = pz + uz * along + inZ * dGrass;
+          if (isSafeWater(gx, gz, 0.18)) {
+            grp.push({
+              type: 'wetland_grass',
+              x: gx, z: gz,
+              scale: 1.12 + rand() * 0.42,
+              seed: (rawSeed + seqIdx * 7 + ti * 31) % 100000,
+            });
+          }
+        }
+
+        if (rhythm > 0.06) {
+          const reedN = rhythm > 0.48 ? 2 : 1;
+          for (let ri = 0; ri < reedN; ri++) {
+            const along = (ri - (reedN - 1) * 0.5) * 0.95 + (r2 - 0.5) * 0.42;
+            const dReed = 0.65 + rand() * 0.68;
+            const rx = px + ux * along + inX * dReed;
+            const rz = pz + uz * along + inZ * dReed;
+            if (isSafeWater(rx, rz, 0.38)) {
+              grp.push({
+                type: 'reed',
+                x: rx, z: rz,
+                scale: 0.98 + rand() * 0.36,
+                seed: (rawSeed + seqIdx * 13 + ri * 41) % 100000,
+              });
+            }
+          }
+        }
+        if (grp.length) targetList.push(grp);
+
+        // 宽阔湖湾点缀翠绿荷叶粉白莲花（主湖优先，独立保留不被水草抽稀误删）
+        if (!isIsland && lakeArea >= 300 && rhythm > 0.28 && lotusPlaced.length < 28) {
+          const dLot = 2.0 + r2 * 2.1;
+          const lx = px + inX * dLot;
+          const lz = pz + inZ * dLot;
+          if (!nearBridge(lx, lz, 4.4) && isSafeWater(lx, lz, 1.25)) {
+            let tooClose = false;
+            for (let k = 0; k < lotusPlaced.length; k++) {
+              if (Math.hypot(lx - lotusPlaced[k][0], lz - lotusPlaced[k][1]) < 9.0) {
+                tooClose = true; break;
+              }
+            }
+            if (!tooClose) {
+              lotusPlaced.push([lx, lz]);
+              lotusSpecs.push({
+                type: (lotusPlaced.length % 3 === 0) ? 'waterlily' : 'lotus',
+                x: lx, z: lz,
+                scale: 1.0 + r3 * 0.28,
+                rotY: r1 * Math.PI * 2,
+                seed: (rawSeed + seqIdx * 19) % 100000,
+              });
+            }
+          }
+        }
+      }
+      accum = cursor - segLen;
+      distAlong += segLen;
+    }
+  };
+
+  for (let ri = 0; ri < rankedLakes.length; ri++) {
+    const { wb, area, origIdx } = rankedLakes[ri];
+    const isPrimary = ri < 2;
+    sampleClosedRing(wb.shore, area, origIdx, false, isPrimary);
+    for (let ii = 0; ii < (wb.islands || []).length; ii++) {
+      sampleClosedRing(wb.islands[ii], area, origIdx * 10 + ii + 1, true, isPrimary);
+    }
+  }
+
+  // 校内较宽河道（width >= 4.2m）两侧贴岸点缀成对水草与芦苇（归入次级预算，不抢占主湖份额）
+  const wwStep = 10.5;
+  for (let wi = 0; wi < waterways.length; wi++) {
+    const ww = waterways[wi];
+    const pts = ww?.pts;
+    const hw = (ww?.width || 5.5) * 0.5;
+    if (!Array.isArray(pts) || pts.length < 2 || hw < 2.1) continue;
+    let accum = 2.0;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], b = pts[i + 1];
+      const segLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (segLen < 0.5) continue;
+      const ux = (b[0] - a[0]) / segLen, uz = (b[1] - a[1]) / segLen;
+      const nx = -uz, nz = ux;
+      let cursor = accum;
+      while (cursor < segLen) {
+        const mx = a[0] + ux * cursor, mz = a[1] + uz * cursor;
+        cursor += wwStep;
+        seqIdx++;
+        if (nearBridge(mx, mz, 4.0)) continue;
+        const side = (seqIdx % 2 === 0) ? 1 : -1;
+        const off = Math.max(0.55, hw - 0.65);
+        const gx = mx + nx * side * off;
+        const gz = mz + nz * side * off;
+        secondaryClusters.push([
+          { type: 'wetland_grass', x: gx, z: gz, scale: 1.05 + rand() * 0.30, seed: (rawSeed + seqIdx * 23) % 100000 },
+          { type: 'reed', x: gx + ux * 0.65, z: gz + uz * 0.65, scale: 0.92 + rand() * 0.28, seed: (rawSeed + seqIdx * 29) % 100000 },
+        ]);
+      }
+      accum = cursor - segLen;
+    }
+  }
+
+  // 分层保真配额：荷花全保留 + 主湖独占 >=68% 水草芦苇预算 + 次级水体/河道均匀分享剩余预算
+  const appendClusterSlice = (list, budget) => {
+    if (!list.length || budget <= 0) return;
+    const totalItems = list.reduce((s, c) => s + c.length, 0);
+    if (totalItems <= budget) {
+      for (let i = 0; i < list.length; i++) {
+        for (let j = 0; j < list[i].length; j++) specs.push(list[i][j]);
+      }
+      return;
+    }
+    const avg = totalItems / Math.max(1, list.length);
+    const keepN = Math.max(4, Math.floor(budget / Math.max(1, avg)));
+    const stride = list.length / keepN;
+    for (let i = 0; i < keepN; i++) {
+      const grp = list[Math.floor(i * stride)];
+      for (let j = 0; j < grp.length; j++) specs.push(grp[j]);
+    }
+  };
+
+  for (let i = 0; i < lotusSpecs.length; i++) specs.push(lotusSpecs[i]);
+  const remainBudget = Math.max(60, maxSpecs - specs.length);
+  const secTotal = secondaryClusters.reduce((s, c) => s + c.length, 0);
+  const priBudget = secTotal > 0 ? Math.round(remainBudget * 0.72) : remainBudget;
+  const beforePri = specs.length;
+  appendClusterSlice(primaryClusters, priBudget);
+  const usedPri = specs.length - beforePri;
+  appendClusterSlice(secondaryClusters, Math.max(0, remainBudget - usedPri));
+  return specs;
+}

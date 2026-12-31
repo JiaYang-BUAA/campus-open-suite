@@ -117,14 +117,17 @@ export const SCENE_STRUCT_AUDIT_FN = `(function auditSceneFlickerStructure(campu
       curVZ = null;
     };
 
-    const arr = pos.array;
-    const stride = pos.itemSize;
+    const isInterleavedPos = !!pos.isInterleavedBufferAttribute;
+    const arr = isInterleavedPos ? pos.data?.array : pos.array;
+    const stride = isInterleavedPos ? pos.data?.stride : pos.itemSize;
+    const posOffset = isInterleavedPos ? (pos.offset || 0) : 0;
     const idxArr = idx ? idx.array : null;
+    if (!arr || (idx && !idxArr)) return;
 
     for (let t = 0; t < triCount; t++) {
-      const i0 = (idxArr ? idxArr[t * 3] : t * 3) * stride;
-      const i1 = (idxArr ? idxArr[t * 3 + 1] : t * 3 + 1) * stride;
-      const i2 = (idxArr ? idxArr[t * 3 + 2] : t * 3 + 2) * stride;
+      const i0 = (idxArr ? idxArr[t * 3] : t * 3) * stride + posOffset;
+      const i1 = (idxArr ? idxArr[t * 3 + 1] : t * 3 + 1) * stride + posOffset;
+      const i2 = (idxArr ? idxArr[t * 3 + 2] : t * 3 + 2) * stride + posOffset;
 
       const x0 = arr[i0], y0 = arr[i0 + 1], z0 = arr[i0 + 2];
       const x1 = arr[i1], y1 = arr[i1 + 1], z1 = arr[i1 + 2];

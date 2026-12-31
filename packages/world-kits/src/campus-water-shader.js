@@ -405,8 +405,8 @@ export function buildMultiWaterDepthTex(cacheKey, bounds, {
           const nx = -dz / l, nz = dx / l;
           edgePts.push([pts[i][0] + nx * side * (w * 0.5 - 0.22), pts[i][1] + nz * side * (w * 0.5 - 0.22)]);
         }
-        ctx.strokeStyle = 'rgb(0, 235, 0)';
-        ctx.lineWidth = Math.max(2.0, 0.75 * pxPerM);
+        ctx.strokeStyle = 'rgb(0, 145, 0)';
+        ctx.lineWidth = Math.max(1.5, 0.55 * pxPerM);
         ctx.beginPath();
         traceLine(edgePts);
         ctx.stroke();
@@ -601,8 +601,8 @@ const CAMPUS_WATER_FRAG = /* glsl */ `
       vec3 pureDeepBlue     = vec3(0.020, 0.28, 0.56);
       vec3 waterBase = mix(pureShallowGreen, pureMidTeal, shallowBand);
       waterBase      = mix(waterBase, pureDeepBlue, deepBand);
-      float shallowGlow = smoothstep(0.36, 0.02, depth) * dayMask;
-      waterBase += vec3(0.075, 0.165, 0.085) * shallowGlow;
+      float shallowGlow = smoothstep(0.32, 0.02, depth) * dayMask;
+      waterBase += vec3(0.045, 0.105, 0.060) * shallowGlow;
       waterBase = mix(waterBase, waterBase * vec3(1.06, 0.92, 0.84) + vec3(0.04, 0.015, 0.01), duskMask * 0.42);
 
       float openWaterMask = smoothstep(0.10, 0.42, depth);
@@ -619,9 +619,11 @@ const CAMPUS_WATER_FRAG = /* glsl */ `
 
       col = mix(col, vec3(0.94, 0.98, 1.0), fountainRing * 0.68 * mix(0.35, 1.0, dayMask));
 
-      float shoreUndul = (sin(wp.x * 0.42 + uTime * 0.88) * cos(wp.y * 0.38 - uTime * 0.72)) * 0.075
-                       + sin((wp.x - wp.y) * 0.24 + uTime * 0.55) * 0.045;
-      float foamRibbon = smoothstep(0.26 + shoreUndul * fineFade, 0.58 + shoreUndul * fineFade, edgeG);
+      // 柔和自然断续浅浪水际微光（告别生硬死白一圈描边！）
+      float shoreUndul = (sin(wp.x * 0.42 + uTime * 0.88) * cos(wp.y * 0.38 - uTime * 0.72)) * 0.085
+                       + sin((wp.x - wp.y) * 0.24 + uTime * 0.55) * 0.055;
+      float shorePatch = smoothstep(0.18, 0.82, 0.5 + 0.5 * sin(wp.x * 0.34 + wp.y * 0.27 + uTime * 0.42) * cos(wp.x * 0.19 - wp.y * 0.37 - uTime * 0.31));
+      float foamRibbon = smoothstep(0.46 + shoreUndul * fineFade, 0.84 + shoreUndul * fineFade, edgeG) * mix(0.28, 0.72, shorePatch);
 
       vec2 spA = wp * 0.48 + vec2(uTime * 0.032, -uTime * 0.022);
       vec2 cellA = floor(spA);
@@ -649,7 +651,7 @@ const CAMPUS_WATER_FRAG = /* glsl */ `
       float whiteDots = clamp(dotOpen * 0.92 + dotShore * 0.88, 0.0, 1.0) * fineFade;
       vec3 foamCol = mix(vec3(0.96, 0.99, 1.00), vec3(1.00, 0.93, 0.84), duskMask * 0.65);
       foamCol = mix(vec3(0.32, 0.44, 0.64), foamCol, mix(0.25, 1.0, dayMask));
-      float totalDeco = clamp(foamRibbon * 0.90 + whiteDots * 0.90, 0.0, 0.95);
+      float totalDeco = clamp(foamRibbon * 0.38 + whiteDots * 0.86, 0.0, 0.90);
       col = mix(col, foamCol, totalDeco);
 
       vec3 envMul = mix(vec3(0.34, 0.44, 0.66), mix(vec3(1.0), uEnvTint, 0.42), dayMask);
@@ -806,6 +808,7 @@ export function createCampusWaterController({ fogNear = 1200.0, fogFar = 4600.0 
     let _lastMirrorMs = -1e9;
     let _mirrorFrameCount = 0;
     let _hasRenderedOnce = false;
+    let _mirrorNeedsSettle = false;
     let _inMirrorRender = false;
     const _isMobileMirrorDevice = typeof navigator !== 'undefined' && /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
     let _skipCacheScene = null;
@@ -834,6 +837,10 @@ export function createCampusWaterController({ fogNear = 1200.0, fogFar = 4600.0 
         return;
       }
       _mirrorFrameCount++;
+      const _mt = (typeof window !== 'undefined')
+        ? (window.__waterMirrorTelemetry || (window.__waterMirrorTelemetry = { calls: 0, renders: 0, skippedWhileMoving: 0, lastBodyId: null, lastRenderMs: 0, targetW: 0, targetH: 0, isPowerSave: false }))
+        : null;
+      if (_mt) _mt.calls++;
       if (!_mirrorCapsInit) {
         _mirrorCapsInit = true;
         const caps = renderer.capabilities || {};
@@ -928,21 +935,28 @@ export function createCampusWaterController({ fogNear = 1200.0, fogFar = 4600.0 
       const camJumpSq = _camPos.distanceToSquared(_lastCamPos);
       const camTeleported = camJumpSq > 16.0 || _camDir.distanceToSquared(_lastCamDir) > 0.04;
       const camMoved =
-        camJumpSq > 0.0225 ||
-        _camDir.distanceToSquared(_lastCamDir) > 2.5e-5 ||
-        Math.abs((camera.zoom || 1) - _lastCamZoom) > 1e-3 ||
+        camJumpSq > 1e-4 ||
+        _camDir.distanceToSquared(_lastCamDir) > 1e-6 ||
+        Math.abs((camera.zoom || 1) - _lastCamZoom) > 2e-4 ||
         Boolean(camera.isOrthographicCamera) !== _lastCamIsOrtho ||
-        Math.abs(H - _lastActiveH) > 0.02;
-      const moveInt = Math.max(64, (budget && budget.moveIntervalMs) || 80);
+        Math.abs(H - _lastActiveH) > 0.01;
+      const isPowerSave = Boolean(budget && (budget.lowQuality || budget.powerSaveMode));
       const stillInt = (budget && budget.isIdle)
-        ? ((budget && budget.idleIntervalMs) || 1200)
-        : ((budget && budget.stillIntervalMs) || 480);
+        ? ((budget && budget.idleIntervalMs) || 1000)
+        : ((budget && budget.stillIntervalMs) || 350);
 
       if (_hasRenderedOnce && !camTeleported) {
-        if (!camMoved) {
-          if ((nowMs - _lastMirrorMs) < stillInt) return;
-        } else {
-          if ((_mirrorFrameCount % 4 !== 0) || (nowMs - _lastMirrorMs) < moveInt) return;
+        if (camMoved) {
+          if (isPowerSave && (_mirrorFrameCount % 2 !== 0)) {
+            _mirrorNeedsSettle = true;
+            if (_mt) { _mt.skippedWhileMoving++; _mt.isPowerSave = true; }
+            return;
+          }
+          _mirrorNeedsSettle = false;
+        } else if (_mirrorNeedsSettle) {
+          _mirrorNeedsSettle = false;
+        } else if ((nowMs - _lastMirrorMs) < stillInt) {
+          return;
         }
       }
 
@@ -1070,6 +1084,14 @@ export function createCampusWaterController({ fogNear = 1200.0, fogFar = 4600.0 
           renderMirrorPlane(H2, secRT, mirrorMatrix2, secW, secH);
         }
         _hasRenderedOnce = true;
+        if (_mt) {
+          _mt.renders++;
+          _mt.lastBodyId = activeBody.id || null;
+          _mt.lastRenderMs = nowMs;
+          _mt.targetW = targetW;
+          _mt.targetH = targetH;
+          _mt.isPowerSave = isPowerSave;
+        }
         for (let i = 0; i < bodies.length; i++) {
           const samePlane1 = Math.abs(bodies[i].waterY - H) <= 0.35;
           const samePlane2 = !samePlane1 && secRT && Math.abs(bodies[i].waterY - H2) <= 0.35;

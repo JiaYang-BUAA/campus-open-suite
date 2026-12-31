@@ -10,6 +10,7 @@
  */
 import * as THREE from '../../../vendor/three/build/three.module.js';
 import { getSharedGraniteCurbMat } from './campus-lawn-curbs.js';
+import { createRoadClearanceIndex } from './campus-clearance-guard.js';
 
 function _mergeStaticLocal(geos) {
   const valid = [];
@@ -537,11 +538,29 @@ export function buildBooleanFilletedFootwayNetwork(parent, paths, {
   snapDist = 1.65,
   pruneStubLen = 3.6,
   isBlockedCurb = null,
+  roadCorridors = null,
+  roadClearance = null,
+  roadStopAt = 'curb',
 } = {}) {
-  // 1) 提取原子线段
-  const rawSegs = [];
+  // 0) 编译器物理防呆：若传入 roadCorridors 或 roadClearance，自动将步径按 12 步二分精确裁齐至道牙/人行道外沿，从根源消灭步道伸入机动车道！
+  const activeRoadClearance = roadClearance || (Array.isArray(roadCorridors) && roadCorridors.length ? createRoadClearanceIndex(roadCorridors) : null);
+  const clippedPaths = [];
   for (let pIdx = 0; pIdx < (paths || []).length; pIdx++) {
     const p = paths[pIdx];
+    const pts = p?.pts || [];
+    if (pts.length < 2) continue;
+    if (activeRoadClearance && !p.allowCrossRoad) {
+      const pcs = activeRoadClearance.clipPolylineToRoadEdge(pts, { stopAt: roadStopAt, flushMarginM: 0.02, minKeepLenM: 0.8 });
+      for (const piece of pcs) clippedPaths.push({ ...p, pts: piece });
+    } else {
+      clippedPaths.push(p);
+    }
+  }
+
+  // 1) 提取原子线段
+  const rawSegs = [];
+  for (let pIdx = 0; pIdx < clippedPaths.length; pIdx++) {
+    const p = clippedPaths[pIdx];
     const pts = p?.pts || [];
     const width = uniformWidth ? defaultWidth : Math.max(1.4, (p.halfW || defaultWidth * 0.5) * 2.0);
     for (let i = 0; i < pts.length - 1; i++) {
@@ -1088,4 +1107,367 @@ export function buildBooleanFilletedFootwayNetwork(parent, paths, {
     outerArcs: outerArcs.length,
     prunedStubs,
   };
+}
+
+// =========================================================================
+// 全站通用景观总图 CAD 参数化等宽路网引擎（v3.1 · 绿底铺路 × 弓弧/真圆曲线 × 0.15m 细切道牙 × G1 相切喇叭口）
+// =========================================================================
+
+function _addCadPolySlab(parent, ptsXZ, yTop, yBot, mat, { tileM = 3.0, name = '' } = {}) {
+  const geo = _buildSlabLocal(ptsXZ, yTop, yBot, tileM);
+  if (!geo) return null;
+  const m = new THREE.Mesh(geo, mat);
+  m.castShadow = false;
+  m.receiveShadow = true;
+  if (name) m.name = name;
+  parent.add(m);
+  return m;
+}
+
+function _addCadMeteredCurb(parent, pts, mat, {
+  closed = false, width = 0.22, yBot = 0.018, yTop = 0.308, stoneLenM = 1.0, name = '',
+} = {}) {
+  const halfW = width * 0.5;
+  const geo = buildMeteredGraniteCurbGeo(pts, {
+    closed,
+    offL: -halfW,
+    offR: halfW,
+    yBot,
+    yTop,
+    stoneLenM,
+  });
+  if (!geo) return null;
+  const m = new THREE.Mesh(geo, mat || getSharedGraniteCurbMat());
+  m.castShadow = false;
+  m.receiveShadow = true;
+  if (name) m.name = name;
+  parent.add(m);
+  return m;
+}
+
+/**
+ * 1) 经典半椭圆弓弧中心线采样器（C2 曲率连续，两端与南北直道 0.000mm G1/C2 绝对相切）
+ * - dirX = -1（默认向西弓出，由南向北扫掠）或 +1（向东弓出）
+ */
+export function sampleBowArchPolyline(xRight, zNorth, zSouth, rx, steps = 48, dirX = -1) {
+  const zMid = (zNorth + zSouth) * 0.5;
+  const rz = (zSouth - zNorth) * 0.5;
+  const pts = [];
+  for (let k = 0; k <= steps; k++) {
+    const theta = Math.PI * 0.5 - (k / steps) * Math.PI;
+    pts.push([xRight + dirX * rx * Math.cos(theta), zMid + rz * Math.sin(theta)]);
+  }
+  return pts;
+}
+
+/**
+ * 2) 真圆曲线倒角中心线采样器（严格切线点 + 恒定曲率圆弧，G1 相切连续，绝无折线漂移）
+ */
+export function sampleFilletedPolyline(ctrlPts, radii = [], closed = false, arcSteps = 16) {
+  const n = ctrlPts.length;
+  if (n < 2) return ctrlPts.slice();
+  const out = [];
+  const pushPt = (x, z) => {
+    const prev = out[out.length - 1];
+    if (!prev || Math.hypot(x - prev[0], z - prev[1]) > 0.04) out.push([x, z]);
+  };
+  for (let i = 0; i < n; i++) {
+    if (!closed && (i === 0 || i === n - 1)) {
+      pushPt(ctrlPts[i][0], ctrlPts[i][1]);
+      continue;
+    }
+    const pPrev = ctrlPts[(i - 1 + n) % n];
+    const pCurr = ctrlPts[i];
+    const pNext = ctrlPts[(i + 1) % n];
+    const rReq = radii[i] || 0;
+    const dx1 = pPrev[0] - pCurr[0], dz1 = pPrev[1] - pCurr[1];
+    const dx2 = pNext[0] - pCurr[0], dz2 = pNext[1] - pCurr[1];
+    const l1 = Math.hypot(dx1, dz1), l2 = Math.hypot(dx2, dz2);
+    if (rReq <= 0.05 || l1 < 0.2 || l2 < 0.2) {
+      pushPt(pCurr[0], pCurr[1]);
+      continue;
+    }
+    const u1x = dx1 / l1, u1z = dz1 / l1;
+    const u2x = dx2 / l2, u2z = dz2 / l2;
+    const dot = Math.max(-0.9999, Math.min(0.9999, u1x * u2x + u1z * u2z));
+    const phi = Math.acos(dot);
+    if (phi < 0.08 || phi > Math.PI - 0.08) {
+      pushPt(pCurr[0], pCurr[1]);
+      continue;
+    }
+    const tanHalf = Math.tan(phi * 0.5);
+    const tMax = Math.min(l1, l2) * 0.48;
+    const t = Math.min(rReq / tanHalf, tMax);
+    const rEff = t * tanHalf;
+    const t1x = pCurr[0] + u1x * t, t1z = pCurr[1] + u1z * t;
+    const t2x = pCurr[0] + u2x * t, t2z = pCurr[1] + u2z * t;
+    let bx = u1x + u2x, bz = u1z + u2z;
+    const bl = Math.hypot(bx, bz) || 1;
+    bx /= bl; bz /= bl;
+    const distC = rEff / Math.sin(phi * 0.5);
+    const cx = pCurr[0] + bx * distC, cz = pCurr[1] + bz * distC;
+    const a1 = Math.atan2(t1z - cz, t1x - cx);
+    const a2 = Math.atan2(t2z - cz, t2x - cx);
+    let da = a2 - a1;
+    while (da > Math.PI) da -= Math.PI * 2;
+    while (da < -Math.PI) da += Math.PI * 2;
+    const steps = Math.max(4, Math.round((Math.abs(da) / (Math.PI * 0.5)) * arcSteps));
+    for (let k = 0; k <= steps; k++) {
+      const a = a1 + da * (k / steps);
+      pushPt(cx + Math.cos(a) * rEff, cz + Math.sin(a) * rEff);
+    }
+  }
+  return out;
+}
+
+/**
+ * 3) 严格等宽参数化道路带 + 单源 0.00mm 共边双侧 1.00m 花岗岩道牙
+ * - 当提供 skipLeftCurb / skipRightCurb 时，自动将每段道牙按 <=subStepM(默认 0.15m) 细分校验，
+ *   彻底杜绝路口/喇叭口/门洞处的 20cm 平视微缝与越界凸刺！
+ * - mats 支持 { paveMat | plazaGranite, curbMat }
+ */
+export function addParametricConstantWidthRoad(parent, centerPts, width, mats, {
+  closed = false,
+  yTop = 0.246,
+  yBot = 0.020,
+  curbW = 0.22,
+  yCurbTop = 0.308,
+  yCurbBot = 0.018,
+  tileM = 3.0,
+  subStepM = 0.15,
+  skipLeftCurb = null,
+  skipRightCurb = null,
+  withCurbs = true,
+  name = 'Campus_CadRoad',
+} = {}) {
+  const n = centerPts.length;
+  if (n < 2) return null;
+  const paveMat = mats?.paveMat || mats?.plazaGranite;
+  const curbMat = mats?.curbMat || getSharedGraniteCurbMat();
+  const hw = width * 0.5;
+  const segCount = closed ? n : n - 1;
+  const segN = [];
+  for (let i = 0; i < segCount; i++) {
+    const a = centerPts[i];
+    const b = centerPts[(i + 1) % n];
+    const dx = b[0] - a[0], dz = b[1] - a[1];
+    const len = Math.hypot(dx, dz) || 1;
+    segN.push([-dz / len, dx / len]);
+  }
+  const leftRoad = [], rightRoad = [];
+  const leftCurb = [], rightCurb = [];
+  for (let i = 0; i < n; i++) {
+    let nx, nz, sc = 1.0;
+    if (!closed && i === 0) {
+      [nx, nz] = segN[0];
+    } else if (!closed && i === n - 1) {
+      [nx, nz] = segN[n - 2];
+    } else {
+      const prevN = segN[(i - 1 + segCount) % segCount];
+      const nextN = segN[i % segCount];
+      let bx = prevN[0] + nextN[0], bz = prevN[1] + nextN[1];
+      const bl = Math.hypot(bx, bz) || 1;
+      bx /= bl; bz /= bl;
+      const dot = bx * nextN[0] + bz * nextN[1];
+      sc = Math.min(1.45, 1 / Math.max(0.65, dot));
+      nx = bx; nz = bz;
+    }
+    const [px, pz] = centerPts[i];
+    leftRoad.push([px + nx * hw * sc, pz + nz * hw * sc]);
+    rightRoad.push([px - nx * hw * sc, pz - nz * hw * sc]);
+    const cOff = hw + curbW * 0.5;
+    leftCurb.push([px + nx * cOff * sc, pz + nz * cOff * sc]);
+    rightCurb.push([px - nx * cOff * sc, pz - nz * cOff * sc]);
+  }
+
+  const pos = [], norm = [], uv = [];
+  const pushTri = (a, b, c, nrm, ua, ub, uc) => {
+    pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    norm.push(nrm[0], nrm[1], nrm[2], nrm[0], nrm[1], nrm[2], nrm[0], nrm[1], nrm[2]);
+    uv.push(ua[0], ua[1], ub[0], ub[1], uc[0], uc[1]);
+  };
+  for (let i = 0; i < segCount; i++) {
+    const j = (i + 1) % n;
+    const l0 = leftRoad[i], r0 = rightRoad[i], l1 = leftRoad[j], r1 = rightRoad[j];
+    const [snx, snz] = segN[i];
+    pushTri(
+      [l0[0], yTop, l0[1]], [l1[0], yTop, l1[1]], [r1[0], yTop, r1[1]],
+      [0, 1, 0],
+      [l0[0] / tileM, l0[1] / tileM], [l1[0] / tileM, l1[1] / tileM], [r1[0] / tileM, r1[1] / tileM]
+    );
+    pushTri(
+      [l0[0], yTop, l0[1]], [r1[0], yTop, r1[1]], [r0[0], yTop, r0[1]],
+      [0, 1, 0],
+      [l0[0] / tileM, l0[1] / tileM], [r1[0] / tileM, r1[1] / tileM], [r0[0] / tileM, r0[1] / tileM]
+    );
+    pushTri(
+      [l0[0], yTop, l0[1]], [l0[0], yBot, l0[1]], [l1[0], yBot, l1[1]],
+      [snx, 0, snz], [0, 1], [0, 0], [1, 0]
+    );
+    pushTri(
+      [l0[0], yTop, l0[1]], [l1[0], yBot, l1[1]], [l1[0], yTop, l1[1]],
+      [snx, 0, snz], [0, 1], [1, 0], [1, 1]
+    );
+    pushTri(
+      [r0[0], yTop, r0[1]], [r1[0], yBot, r1[1]], [r0[0], yBot, r0[1]],
+      [-snx, 0, -snz], [0, 1], [1, 0], [0, 0]
+    );
+    pushTri(
+      [r0[0], yTop, r0[1]], [r1[0], yTop, r1[1]], [r1[0], yBot, r1[1]],
+      [-snx, 0, -snz], [0, 1], [1, 1], [1, 0]
+    );
+  }
+  const roadGeo = new THREE.BufferGeometry();
+  roadGeo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  roadGeo.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+  roadGeo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  const roadMesh = new THREE.Mesh(roadGeo, paveMat);
+  roadMesh.name = `${name}_Paving`;
+  roadMesh.castShadow = false;
+  roadMesh.receiveShadow = true;
+  parent.add(roadMesh);
+
+  if (withCurbs) {
+    const step = Math.max(0.08, subStepM);
+    const emitSideCurbs = (edgePts, skipFn, suffix) => {
+      let run = [];
+      let idx = 0;
+      const flush = () => {
+        if (run.length >= 2) {
+          _addCadMeteredCurb(parent, run, curbMat, {
+            closed: false, width: curbW, yBot: yCurbBot, yTop: yCurbTop, stoneLenM: 1.0,
+            name: `${name}_Curb${suffix}_${idx++}`,
+          });
+        }
+        run = [];
+      };
+      for (let i = 0; i < segCount; i++) {
+        const a = edgePts[i], b = edgePts[(i + 1) % n];
+        const segLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        const subN = skipFn ? Math.max(1, Math.ceil(segLen / step)) : 1;
+        for (let s = 0; s < subN; s++) {
+          const t0 = s / subN, t1 = (s + 1) / subN;
+          const pa = [a[0] + (b[0] - a[0]) * t0, a[1] + (b[1] - a[1]) * t0];
+          const pb = [a[0] + (b[0] - a[0]) * t1, a[1] + (b[1] - a[1]) * t1];
+          const mx = (pa[0] + pb[0]) * 0.5, mz = (pa[1] + pb[1]) * 0.5;
+          if (skipFn && skipFn(mx, mz, pa, pb)) {
+            flush();
+          } else {
+            if (run.length === 0) run.push(pa);
+            run.push(pb);
+          }
+        }
+      }
+      flush();
+    };
+    emitSideCurbs(leftCurb, skipLeftCurb, 'L');
+    emitSideCurbs(rightCurb, skipRightCurb, 'R');
+  }
+  return { centerPts, leftRoad, rightRoad };
+}
+
+/**
+ * 4) 路口 90° 相切圆弧喇叭口倒角（严格位于两条相交路外侧零重叠，同步配 0.00mm 相切弧形米制道牙）
+ */
+export function addJunctionCornerFillet(parent, vx, vz, uAx, uAz, uBx, uBz, radius, mats, {
+  yTop = 0.246,
+  yBot = 0.020,
+  curbW = 0.22,
+  yCurbTop = 0.308,
+  yCurbBot = 0.018,
+  tileM = 3.0,
+  segs = 10,
+  withCurb = true,
+  name = 'Campus_JunctionFillet',
+} = {}) {
+  const paveMat = mats?.paveMat || mats?.plazaGranite;
+  const curbMat = mats?.curbMat || getSharedGraniteCurbMat();
+  const cx = vx + (uAx + uBx) * radius, cz = vz + (uAz + uBz) * radius;
+  const poly = [[vx, vz]];
+  const curbArc = [];
+  const rCurb = Math.max(0.25, radius - curbW * 0.5);
+  for (let i = 0; i <= segs; i++) {
+    const ang = (i / segs) * Math.PI * 0.5;
+    const c = Math.cos(ang), s = Math.sin(ang);
+    const dirX = -uBx * c - uAx * s;
+    const dirZ = -uBz * c - uAz * s;
+    poly.push([cx + dirX * radius, cz + dirZ * radius]);
+    curbArc.push([cx + dirX * rCurb, cz + dirZ * rCurb]);
+  }
+  _addCadPolySlab(parent, poly, yTop, yBot, paveMat, { tileM, name: `${name}_Slab` });
+  if (withCurb) {
+    _addCadMeteredCurb(parent, curbArc, curbMat, {
+      closed: false, width: curbW, yBot: yCurbBot, yTop: yCurbTop, stoneLenM: 0.9, name: `${name}_Curb`,
+    });
+  }
+}
+
+/**
+ * 5) 半椭圆弓弧环路 ↔ 水平主轴 0.000mm G1 相切二次贝塞尔喇叭口（完全贴合弓弧曲率，绝无道牙凸刺与微缝）
+ * - 返回 { endX, startZ, curbStartZ } 供环路 skipLeftCurb / skipRightCurb 毫米级精准咬合
+ */
+export function addBowArchAxisFillet(parent, {
+  xRight, zNorth, zSouth, rx, loopHalfW, zAxisEdge, sgnZ, filletLen, isInner = true, mats,
+  yTop = 0.246, yBot = 0.020, curbW = 0.22, yCurbTop = 0.308, yCurbBot = 0.018, tileM = 3.0, segs = 10, name = 'Campus_BowFillet',
+}) {
+  const paveMat = mats?.paveMat || mats?.plazaGranite;
+  const curbMat = mats?.curbMat || getSharedGraniteCurbMat();
+  const zMid = (zNorth + zSouth) * 0.5;
+  const rz = (zSouth - zNorth) * 0.5;
+  const edgeAtZ = (zTarget, extraOff = 0) => {
+    const s = Math.max(-0.98, Math.min(0.98, (zTarget - zMid) / rz));
+    const th = Math.asin(s);
+    const c = Math.cos(th);
+    const cx = xRight - rx * c, cz = zMid + rz * s;
+    const tx = rx * s, tz = rz * c;
+    const tl = Math.hypot(tx, tz) || 1;
+    const nx = (rz * c) / tl, nz = (-rx * s) / tl;
+    const sign = isInner ? 1 : -1;
+    const off = loopHalfW + extraOff;
+    return {
+      x: cx + sign * nx * off,
+      z: cz + sign * nz * off,
+      tx: (tx / tl) * (-sgnZ),
+      tz: (tz / tl) * (-sgnZ),
+    };
+  };
+  const zA = zAxisEdge + sgnZ * filletLen;
+  const e0 = edgeAtZ(zAxisEdge, 0);
+  const eA = edgeAtZ(zA, 0);
+  const tHit = (zAxisEdge - eA.z) / (Math.abs(eA.tz) > 1e-4 ? eA.tz : -sgnZ);
+  const ctrlX = eA.x + eA.tx * tHit;
+  const ctrlZ = zAxisEdge;
+  const bx = ctrlX + (isInner ? 1 : -1) * filletLen;
+  const bz = zAxisEdge;
+
+  const poly = [];
+  for (let i = 0; i <= 4; i++) {
+    const p = edgeAtZ(zAxisEdge + sgnZ * filletLen * (i / 4), 0);
+    poly.push([p.x, p.z]);
+  }
+  const bezPts = [];
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs, u = 1 - t;
+    const qx = u * u * eA.x + 2 * u * t * ctrlX + t * t * bx;
+    const qz = u * u * eA.z + 2 * u * t * ctrlZ + t * t * bz;
+    bezPts.push([qx, qz]);
+    if (i > 0) poly.push([qx, qz]);
+  }
+  _addCadPolySlab(parent, poly, yTop, yBot, paveMat, { tileM, name: `${name}_Slab` });
+
+  const curbArc = [];
+  for (let i = 0; i <= segs; i++) {
+    const t = i / segs;
+    const dx = 2 * (1 - t) * (ctrlX - eA.x) + 2 * t * (bx - ctrlX);
+    const dz = 2 * (1 - t) * (ctrlZ - eA.z) + 2 * t * (bz - ctrlZ);
+    const dl = Math.hypot(dx, dz) || 1;
+    let nx = -dz / dl, nz = dx / dl;
+    const toLawnX = bx - e0.x, toLawnZ = zA - zAxisEdge;
+    if (nx * toLawnX + nz * toLawnZ < 0) { nx = -nx; nz = -nz; }
+    curbArc.push([bezPts[i][0] + nx * (curbW * 0.5), bezPts[i][1] + nz * (curbW * 0.5)]);
+  }
+  _addCadMeteredCurb(parent, curbArc, curbMat, {
+    closed: false, width: curbW, yBot: yCurbBot, yTop: yCurbTop, stoneLenM: 0.9, name: `${name}_Curb`,
+  });
+  return { endX: bx, startZ: zA, curbStartZ: curbArc[0][1] };
 }

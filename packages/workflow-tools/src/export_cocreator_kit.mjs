@@ -95,7 +95,16 @@ function detectCampusMeta(mf) {
     const sz = pSrc.match(/export\s+const\s+([A-Z0-9_]+_SHIFT_Z)\b/);
     if (sx && sz) { shiftXSym = sx[1]; shiftZSym = sz[1]; }
   }
-  return { buildFnName, mapName, teleportsSym, spawnSym, shiftXSym, shiftZSym };
+  let bounds = { minX: -200, maxX: 200, minZ: -200, maxZ: 200 };
+  if (mf.configPath && fs.existsSync(mf.configPath)) {
+    const cfgSrc = fs.readFileSync(mf.configPath, 'utf8');
+    const bm = cfgSrc.match(/MAP_BOUNDS\s*=\s*\{([^}]+)\}/);
+    if (bm) {
+      const pickN = (k, def) => { const m = bm[1].match(new RegExp(k + '\\s*:\\s*(-?[0-9.]+)')); return m ? Number(m[1]) : def; };
+      bounds = { minX: pickN('minX', -200), maxX: pickN('maxX', 200), minZ: pickN('minZ', -200), maxZ: pickN('maxZ', 200) };
+    }
+  }
+  return { buildFnName, mapName, teleportsSym, spawnSym, shiftXSym, shiftZSym, bounds };
 }
 
 function resolveRuntimeCorePaths() {
@@ -108,6 +117,11 @@ function resolveRuntimeCorePaths() {
       ghibliSky: path.join(REPO_ROOT, 'packages', 'art-engine', 'src', 'campus-ghibli-sky.js'),
       uniforms: path.join(REPO_ROOT, 'packages', 'art-engine', 'src', 'campus-uniforms.js'),
       interiorKitIndex: path.join(REPO_ROOT, 'packages', 'world-kits', 'src', 'interior-kit', 'index.js'),
+      gltfLoader: path.join(REPO_ROOT, 'vendor', 'three', 'examples', 'jsm', 'loaders', 'GLTFLoader.js'),
+      bufferGeoUtils: path.join(REPO_ROOT, 'vendor', 'three', 'examples', 'jsm', 'utils', 'BufferGeometryUtils.js'),
+      cocreatorLoader: path.join(REPO_ROOT, 'packages', 'world-kits', 'src', 'campus-cocreator-loader.js'),
+      cocreatorWorldTex: path.join(REPO_ROOT, 'packages', 'world-kits', 'src', 'campus-cocreator-worldtex.js'),
+      clearanceGuard: path.join(REPO_ROOT, 'packages', 'world-kits', 'src', 'campus-clearance-guard.js'),
     };
   }
   const demo = path.join(REPO_ROOT, 'demo3d');
@@ -119,6 +133,11 @@ function resolveRuntimeCorePaths() {
     ghibliSky: path.join(demo, 'campus-ghibli-sky.js'),
     uniforms: path.join(demo, 'zones', 'campus-3to2-uniforms.js'),
     interiorKitIndex: path.join(demo, 'zones', 'interior-kit', 'index.js'),
+    gltfLoader: path.join(demo, 'vendor', 'three', 'examples', 'jsm', 'loaders', 'GLTFLoader.js'),
+    bufferGeoUtils: path.join(demo, 'vendor', 'three', 'examples', 'jsm', 'utils', 'BufferGeometryUtils.js'),
+    cocreatorLoader: path.join(demo, 'zones', 'campus-cocreator-loader.js'),
+    cocreatorWorldTex: path.join(demo, 'zones', 'campus-cocreator-worldtex.js'),
+    clearanceGuard: path.join(demo, 'zones', 'campus-clearance-guard.js'),
   };
 }
 
@@ -184,6 +203,8 @@ function buildHtml(meta, mapId, threeModRel) {
       <button class="btn" data-time="sunset">Sunset</button>
       <button class="btn" data-time="night">Night</button>
       <button class="btn" id="btn-season">Summer</button>
+      <button class="btn" id="btn-load-glb" title="Mount Layer 2 .glb (or drag-and-drop)">Load GLB (Layer 2)</button>
+      <input type="file" id="glb-file-input" accept=".glb,.gltf" style="display:none" />
       <button class="btn" id="btn-pick">Pick (C)</button>
       <button class="btn" id="btn-ui">Hide HUD (H)</button>
     </div>
@@ -193,6 +214,7 @@ function buildHtml(meta, mapId, threeModRel) {
       <div class="sec-title" id="sec-in-title" style="display:none">Interiors</div>
       <div class="tp-list" id="tp-interior"></div>
     </div>
+    <div class="card picker-box" id="pack-toast" style="bottom:108px;display:none"></div>
     <div class="card picker-box" id="picker-box">Click any surface to inspect world coordinates (wx, wy, wz)</div>
     <div class="card hint">LMB Orbit · RMB Pan · Wheel Zoom · WASD Fly · Q/E Up/Down · Shift Fast · C Pick · H HUD</div>
   </div>
@@ -215,6 +237,8 @@ function buildViewerJs(meta, mf, core) {
   if (fs.existsSync(core.pixelShading)) imports.push(`import * as SHADING_MOD from ${JSON.stringify(relOf(core.pixelShading))};`);
   if (fs.existsSync(core.ghibliSky)) imports.push(`import * as SKY_MOD from ${JSON.stringify(relOf(core.ghibliSky))};`);
   if (fs.existsSync(core.uniforms)) imports.push(`import * as UNIFORM_MOD from ${JSON.stringify(relOf(core.uniforms))};`);
+  if (core.gltfLoader && fs.existsSync(core.gltfLoader)) imports.push(`import { GLTFLoader } from ${JSON.stringify(relOf(core.gltfLoader))};`);
+  if (core.cocreatorLoader && fs.existsSync(core.cocreatorLoader)) imports.push(`import { ingestCocreatorScene } from ${JSON.stringify(relOf(core.cocreatorLoader))};`);
 
   return `${imports.join('\n')}
 
@@ -440,7 +464,52 @@ setTimeMood('day');
 const initKey = TELEPORTS.mainGate ? 'mainGate' : Object.keys(TELEPORTS)[0];
 if (initKey) jumpTo(initKey);
 $('loading').classList.add('done');
-window.__cocreatorSandbox = { THREE, scene, camera, controls, world, jumpTo, setTimeMood, campusId: ${JSON.stringify(mf.id)} };
+window.__cocreatorSandbox = { THREE, scene, camera, controls, world, jumpTo, setTimeMood, campusId: ${JSON.stringify(mf.id)}, activePackGroup: null };
+const packToast = $('pack-toast');
+const gltfLoader = typeof GLTFLoader === 'function' ? new GLTFLoader() : null;
+let activePackRoot = null;
+function showPackToast(htmlMsg, isWarn = false) {
+  if (!packToast) return;
+  packToast.innerHTML = htmlMsg;
+  packToast.style.display = 'block';
+  packToast.style.borderColor = isWarn ? 'rgba(248,113,113,0.75)' : 'rgba(52,211,153,0.65)';
+}
+async function mountCocreatorGlbBuffer(buf, fileName = 'model.glb') {
+  if (!gltfLoader || typeof ingestCocreatorScene !== 'function') return;
+  try {
+    let packSpec = { schemaVersion: 'hiunigo-pack/1.0', campusId: ${JSON.stringify(mf.id)}, layerMode: 'buildings_only' };
+    try { const pr = await fetch('./pack/pack.json?t=' + Date.now()); if (pr.ok) packSpec = await pr.json(); } catch {}
+    const gltf = await gltfLoader.parseAsync(buf, '');
+    if (activePackRoot) { scene.remove(activePackRoot); activePackRoot = null; }
+    const ingested = ingestCocreatorScene(gltf, packSpec, { rootName: 'Cocreator_Layer2_Preview' });
+    activePackRoot = ingested.group;
+    scene.add(activePackRoot);
+    SHADING_MOD?.applyCampusPixelShading?.(activePackRoot);
+    window.__cocreatorSandbox.activePackGroup = activePackRoot;
+    let clearanceMsg = 'Road clearance: no index';
+    let hasIntrusion = false;
+    const rc = world.roadClearance;
+    if (rc && typeof rc.retreatBoxOutsideRoad === 'function') {
+      const bb = new THREE.Box3().setFromObject(activePackRoot);
+      if (!bb.isEmpty()) {
+        const chk = rc.retreatBoxOutsideRoad({ cx: (bb.min.x + bb.max.x) * 0.5, cz: (bb.min.z + bb.max.z) * 0.5, w: Math.max(0.5, bb.max.x - bb.min.x), d: Math.max(0.5, bb.max.z - bb.min.z), yaw: 0 }, { padM: 0.4, includeSidewalk: false });
+        if (chk.ok) clearanceMsg = '✅ Road clearance PASS (0 intrusion)';
+        else { hasIntrusion = true; clearanceMsg = '⚠️ Road intrusion ' + chk.intrudedM + 'm (dx=' + chk.dx + ', dz=' + chk.dz + ')'; }
+      }
+    }
+    const ex = ingested.extracted;
+    showPackToast('<b>Layer 2 mounted:</b> ' + fileName + ' (' + (packSpec.layerMode || 'buildings_only') + ')<br>Meshes ' + ingested.stats.meshesVisited + ' · Stripped ground ' + ingested.stats.strippedGround + ' · Trees ' + ex.trees.length + ' · Benches ' + ex.benches.length + '<br>' + clearanceMsg, hasIntrusion);
+  } catch (err) {
+    showPackToast('❌ GLB mount error: ' + String(err?.message || err), true);
+  }
+}
+window.__cocreatorSandbox.mountCocreatorGlbBuffer = mountCocreatorGlbBuffer;
+const glbInput = $('glb-file-input');
+$('btn-load-glb')?.addEventListener('click', () => glbInput?.click());
+glbInput?.addEventListener('change', async (e) => { const f = e.target.files?.[0]; if (!f) return; await mountCocreatorGlbBuffer(await f.arrayBuffer(), f.name); glbInput.value = ''; });
+window.addEventListener('dragover', (e) => e.preventDefault());
+window.addEventListener('drop', async (e) => { e.preventDefault(); const f = e.dataTransfer?.files?.[0]; if (f && /\.(glb|gltf)$/i.test(f.name)) await mountCocreatorGlbBuffer(await f.arrayBuffer(), f.name); });
+fetch('./pack/model.glb?t=' + Date.now()).then(async (r) => { if (r.ok) await mountCocreatorGlbBuffer(await r.arrayBuffer(), 'pack/model.glb'); }).catch(() => {});
 
 const clock = new THREE.Clock();
 let shadowTick = 0;
@@ -475,7 +544,7 @@ const MIME = {
   '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.json': 'application/json; charset=utf-8', '.png': 'image/png',
-  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml',
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.svg': 'image/svg+xml', '.glb': 'model/gltf-binary', '.gltf': 'model/gltf+json', '.bin': 'application/octet-stream',
 };
 
 http.createServer((req, res) => {
@@ -517,7 +586,7 @@ export function exportCocreatorKit({ campusId, outDir, makeZip = true, port = 81
   const seeds = [
     mf.worldPath, mf.configPath, mf.planPath,
     core.threeMod, core.threeCore, core.orbitControls,
-    core.pixelShading, core.ghibliSky, core.uniforms,
+    core.pixelShading, core.ghibliSky, core.uniforms, core.gltfLoader, core.bufferGeoUtils, core.cocreatorLoader, core.cocreatorWorldTex, core.clearanceGuard,
   ].filter((p) => p && fs.existsSync(p));
 
   const interiorSafeSubs = [
@@ -604,11 +673,93 @@ export function exportCocreatorKit({ campusId, outDir, makeZip = true, port = 81
   fs.writeFileSync(path.join(finalOut, 'package.json'), JSON.stringify({
     name: `${mf.id.replace(/[^a-z0-9-]/g, '-')}-cocreator-kit`,
     version: '1.0.0', private: true, type: 'module',
-    scripts: { start: 'node start.js' },
+    scripts: { start: 'node start.js', check: 'node check-pack.mjs' },
   }, null, 2) + '\n', 'utf8');
   fs.writeFileSync(path.join(finalOut, 'start.js'), buildStartJs(meta, port), 'utf8');
   fs.writeFileSync(path.join(finalOut, 'index.html'), buildHtml(meta, mf.id, threeModRel), 'utf8');
   fs.writeFileSync(path.join(finalOut, 'viewer.js'), buildViewerJs(meta, mf, core), 'utf8');
+  // Emit hiunigo-pack/1.0 pack/ template + zero-dep local self-check CLI
+  const packOut = path.join(finalOut, 'pack');
+  fs.mkdirSync(packOut, { recursive: true });
+  fs.writeFileSync(path.join(packOut, 'pack.json'), JSON.stringify({
+    schemaVersion: 'hiunigo-pack/1.0',
+    campusId: mf.id,
+    displayName: meta.mapName + ' · Co-Creator Building Pack',
+    layerMode: 'buildings_only',
+    author: 'Your Name',
+    bounds: meta.bounds,
+    asset: { url: './model.glb', format: 'glb' },
+    compliance: { zeroRooftopEquipment: true, zeroLogosAndCalligraphy: true, zeroRealRoomNumbers: true },
+  }, null, 2) + '\n', 'utf8');
+  const schemaSrc = path.join(path.dirname(__filename), 'hiunigo_pack_schema.json');
+  if (fs.existsSync(schemaSrc)) fs.copyFileSync(schemaSrc, path.join(packOut, 'hiunigo_pack_schema.json'));
+  const docSrc = path.join(REPO_ROOT, 'docs', 'HIUNIGO_PACK_V1.md');
+  if (fs.existsSync(docSrc)) fs.copyFileSync(docSrc, path.join(packOut, 'HIUNIGO_PACK_V1.md'));
+  fs.writeFileSync(path.join(finalOut, 'check-pack.mjs'), `import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+const ROOT = path.dirname(fileURLToPath(import.meta.url));
+const argv = process.argv.slice(2);
+const getArg = (p, d = '') => { const h = argv.find((a) => a.startsWith(p)); return h ? h.slice(p.length) : d; };
+const packPath = path.resolve(ROOT, getArg('--pack=', 'pack/pack.json'));
+const schemaPath = path.resolve(ROOT, 'pack/hiunigo_pack_schema.json');
+const schema = JSON.parse(fs.readFileSync(schemaPath, 'utf8'));
+const pack = JSON.parse(fs.readFileSync(packPath, 'utf8'));
+const fails = [], warns = [];
+for (const k of (schema.required || [])) { if (pack[k] === undefined || pack[k] === null || pack[k] === '') fails.push('Missing pack.json field: ' + k); }
+if (pack.schemaVersion !== schema.version) fails.push('schemaVersion must be ' + schema.version);
+const glbPath = path.resolve(path.dirname(packPath), getArg('--glb=', '') || pack.asset?.url || './model.glb');
+let glbStats = null;
+if (!fs.existsSync(glbPath)) {
+  warns.push('No GLB yet at ' + path.relative(ROOT, glbPath) + ' (OK for JS-only zone editing)');
+} else {
+  const buf = fs.readFileSync(glbPath);
+  const sizeMB = +(buf.length / 1048576).toFixed(2);
+  if (buf.length < 20 || buf.readUInt32LE(0) !== 0x46546c67 || buf.readUInt32LE(4) !== 2) fails.push('Invalid glTF 2.0 binary .glb');
+  else {
+    const gltf = JSON.parse(buf.subarray(20, 20 + buf.readUInt32LE(12)).toString('utf8'));
+    const accessors = gltf.accessors || [], meshes = gltf.meshes || [], nodes = gltf.nodes || [], materials = gltf.materials || [];
+    let totalTris = 0, maxSingle = 0;
+    for (const m of meshes) {
+      let mt = 0;
+      for (const p of (m.primitives || [])) {
+        const ia = p.indices !== undefined ? accessors[p.indices] : null;
+        const pa = p.attributes?.POSITION !== undefined ? accessors[p.attributes.POSITION] : null;
+        mt += ia ? Math.floor((ia.count || 0) / 3) : Math.floor((pa?.count || 0) / 3);
+      }
+      totalTris += mt; if (mt > maxSingle) maxSingle = mt;
+    }
+    const b = schema.budgets || {};
+    if (b.maxFileSizeMB && sizeMB > b.maxFileSizeMB) fails.push('GLB too large: ' + sizeMB + 'MB');
+    if (b.maxTotalTriangles && totalTris > b.maxTotalTriangles) fails.push('Total triangles exceeded: ' + totalTris);
+    const semMatRe = /^hiu_mat[:\\s_]+([a-z0-9_-]+)/i;
+    const semSlotRe = /^hiu_slot[:\\s_]+([a-z0-9_-]+)/i;
+    const rawGroundRe = /(?:^|[\\s|_:-])(asphalt|carriageway|roadway|motorway|curb|kerb|sidewalk|lawn|meadow|grass)(?:$|[\\s|_:-])/i;
+    const compRes = (schema.forbiddenCompliancePatterns || []).map((p) => new RegExp(p, 'i'));
+    let semMats = 0, semSlots = 0;
+    const smuggled = [], compHits = [];
+    for (const m of materials) {
+      const nm = String(m?.name || ''); const sm = nm.match(semMatRe);
+      if (sm) { semMats++; if (pack.layerMode === 'buildings_only' && ['asphalt', 'lawn'].includes(sm[1].toLowerCase())) smuggled.push(nm); }
+      else if (pack.layerMode === 'buildings_only' && rawGroundRe.test(nm)) smuggled.push(nm);
+      if (compRes.some((r) => r.test(nm) || r.test(nm.replace(/[_-]+/g, ' ')))) compHits.push(nm);
+    }
+    for (const nd of nodes) {
+      const nm = String(nd?.name || ''); if (!nm) continue;
+      if (semSlotRe.test(nm)) semSlots++;
+      else if (pack.layerMode === 'buildings_only' && rawGroundRe.test(nm)) smuggled.push(nm);
+      if (compRes.some((r) => r.test(nm) || r.test(nm.replace(/[_-]+/g, ' ')))) compHits.push(nm);
+    }
+    if (smuggled.length) fails.push('Layer separation violation (buildings_only forbids ground/roads): ' + smuggled.slice(0, 6).join(', '));
+    if (pack.layerMode === 'buildings_only' && materials.length > 0 && semMats === 0) fails.push('buildings_only requires hiu_mat:* semantic material prefixes');
+    if (compHits.length) fails.push('Compliance violation: ' + compHits.slice(0, 6).join(', '));
+    glbStats = { sizeMB, meshes: meshes.length, totalTris, maxSingle, materials: materials.length, semMats, semSlots };
+  }
+}
+fs.writeFileSync(path.join(path.dirname(packPath), 'self_check_receipt.json'), JSON.stringify({ schemaVersion: schema.version, campusId: pack.campusId, checkedAt: new Date().toISOString(), passed: fails.length === 0, glbStats, fails, warns }, null, 2) + '\\n', 'utf8');
+console.log('SELF_CHECK_RESULT: ' + (fails.length === 0 ? 'PASS' : 'FAIL (' + fails.join('; ') + ')'));
+process.exit(fails.length === 0 ? 0 : 1);
+`, 'utf8');
   fs.writeFileSync(path.join(finalOut, 'README.md'), `# ${meta.mapName} (${mf.id}) · 3D Co-Creator Sandbox\n\nRun locally with zero install:\n\n\`\`\`bash\nnode start.js\n\`\`\`\n\nOpen http://127.0.0.1:${port}/ (Press \`C\` to pick coordinates, \`H\` to hide HUD).\n`, 'utf8');
 
   // Verify 0 missing relative imports

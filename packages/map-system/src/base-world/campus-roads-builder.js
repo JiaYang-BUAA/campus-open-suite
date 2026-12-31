@@ -1,7 +1,7 @@
 /**
- * Campus Open Suite · 一级道路标准规范 + 全校零偏斜直顺人行道与任意夹角自动圆角编译器（tsinghua-roads-v3.js v3.1）
+ * 清华大学（北京本部）· hibuaa 一级道路标准规范 + 全校零偏斜直顺人行道与任意夹角自动圆角编译器（tsinghua-roads-v3.js v3.1）
  *
- * 100% 严格锁定 标准一级道路规格（对齐学院路 campus-world.js / campus-east-road.js / campus-south-road.js
+ * 100% 严格锁定 hibuaa 官方一级道路规格（对齐学院路 campus-world.js / campus-east-road.js / campus-south-road.js
  * 与沙河 shahe-roads-and-parks.js 四校区统一制式）：
  *   1. 一级道路标线精确制式（InstancedMesh 合批，零 coplanarH 闪烁）：
  *      - 中央黄虚线：XYL_ROAD_MARKING_YELLOW_MAT，线宽 LINE_W = 0.16m，实段长 3.40m，周期 7.00m（3.40m 实 + 3.60m 空）；
@@ -1099,6 +1099,7 @@ function compileRoadGraphAndFillets(smoothRoads, {
       uz: arm.uz,
       hw: arm.hw,
       width: arm.width,
+      swW: arm.swW || 0,
       isStone: !!arm.chain.isStone,
       roadId: arm.chain.roadId,
       roadName: arm.chain.roadName,
@@ -1147,7 +1148,7 @@ function projectPointOntoChains(px, pz, chains, minWidth = 4.5, maxSearchDist = 
 }
 
 // =========================================================================
-// 4. Campus Open Suite 标准一级道路 + 自动圆角 + 路缘对齐人行道 + 标准标线/垫石/减速带 主构建入口
+// 4. hibuaa 标准一级道路 + 自动圆角 + 路缘对齐人行道 + 标准标线/垫石/减速带 主构建入口
 // =========================================================================
 
 export function buildStandardRoadsV3({
@@ -1167,6 +1168,7 @@ export function buildStandardRoadsV3({
   coreRoadIds = new Set(),
   getSidewalkSpec = _defaultSidewalkSpec,
   speedBumpCrosswalkIndices = new Set(),
+  enableCrossingPads = true,
   Y,
 }) {
   const Y_GROUND = Y.ground;
@@ -1764,28 +1766,36 @@ export function buildStandardRoadsV3({
           flushSw();
         }
 
-        // 4c) 标准 0.16m 边线（双幅路中分带内侧黄实边线内收 0.25m 贴齐道牙，其余白实边线按模板内收 EDGE_INSET=0.60m）
+        // 4c) 标准 0.16m 边线（双幅路中分带内侧黄实边线内收 0.25m 贴齐道牙，其余白实边线按模板内收 EDGE_INSET=0.60m；
+        //     直段精确延展至每一处路口圆角切点 trimS/trimE，仅抑制与斑马线紧挨的 <1.30m 残头，绝不误删 2–14m 有效路缘白边线！）
         if (isMain && !suppressMark) {
           const isYellowMedianEdge = (side > 0 && ch.medianSide === 'left') || (side < 0 && ch.medianSide === 'right');
           const edgeTargetArr = isYellowMedianEdge ? yellowSolidInstances : whiteLineInstances;
           let whiteTrimS = trimS;
           let whiteTrimE = trimE;
+          const microStubReach = ZEBRA_LEN * 0.5 + 1.85; // 仅当圆角切点距斑马线近边 <1.30m 时免出短碎残头
           if (trimS > 0.2) {
             for (const cw of resolvedCrosswalks) {
-              if (cw.chainId === ch.id && cw.sAlong < trimS + 14.0) {
+              if (cw.chainId === ch.id && cw.sAlong < trimS + microStubReach) {
                 whiteTrimS = Math.max(whiteTrimS, cw.sAlong + ZEBRA_LEN * 0.5 + 0.50);
               }
             }
           }
           if (trimE > 0.2) {
             for (const cw of resolvedCrosswalks) {
-              if (cw.chainId === ch.id && (ch.totalLen - cw.sAlong) < trimE + 14.0) {
+              if (cw.chainId === ch.id && (ch.totalLen - cw.sAlong) < trimE + microStubReach) {
                 whiteTrimE = Math.max(whiteTrimE, (ch.totalLen - cw.sAlong) + ZEBRA_LEN * 0.5 + 0.50);
               }
             }
           }
           const wTrimmed = trimPolylineByArcLen(ch.pts, whiteTrimS, whiteTrimE);
           const edgeOff = hw - (isYellowMedianEdge ? 0.25 : EDGE_INSET);
+          const segDirs = [];
+          for (let i = 0; i < wTrimmed.length - 1; i++) {
+            const ddx = wTrimmed[i + 1][0] - wTrimmed[i][0], ddz = wTrimmed[i + 1][1] - wTrimmed[i][1];
+            const ll = Math.hypot(ddx, ddz);
+            segDirs.push(ll > 1e-6 ? [ddx / ll, ddz / ll] : null);
+          }
           for (let i = 0; i < wTrimmed.length - 1; i++) {
             const [x0, z0] = wTrimmed[i], [x1, z1] = wTrimmed[i + 1];
             const dx = x1 - x0, dz = z1 - z0;
@@ -1795,20 +1805,34 @@ export function buildStandardRoadsV3({
             const nx = uz, nz = -ux;
             const ang = -Math.atan2(uz, ux);
 
-            const step = 0.8;
+            // Compute exact outer-curve miter extension at interior vertices so solid white edge lines never break into dashed gaps on curves!
+            const calcMiterExt = (dA, dB) => {
+              if (!dA || !dB) return 0.02;
+              const cross = dA[0] * dB[1] - dA[1] * dB[0];
+              const dot = Math.max(-1, Math.min(1, dA[0] * dB[0] + dA[1] * dB[1]));
+              const turn = Math.acos(dot);
+              if (turn < 0.015 || turn > 1.25) return 0.02;
+              // side>0 normal is (uz, -ux) [left of +u]; turning right (cross > 0) puts side>0 on the outer radius
+              const isOuter = (side > 0) ? (cross > 0) : (cross < 0);
+              return isOuter ? Math.min(0.65, edgeOff * Math.tan(turn * 0.5) + 0.04) : 0.02;
+            };
+            const extStart = i > 0 ? calcMiterExt(segDirs[i - 1], segDirs[i]) : 0.02;
+            const extEnd = i < wTrimmed.length - 2 ? calcMiterExt(segDirs[i], segDirs[i + 1]) : 0.02;
+
+            const step = 0.30;
             const subN = Math.max(1, Math.ceil(segL / step));
             const subL = segL / subN;
             let runS = -1;
             const flushWhiteSpan = (sStartIdx, sEndIdx) => {
               if (sEndIdx <= sStartIdx) return;
-              const d0 = sStartIdx * subL;
-              const d1 = sEndIdx * subL;
+              const d0 = sStartIdx * subL - (sStartIdx === 0 ? extStart : 0.01);
+              const d1 = sEndIdx * subL + (sEndIdx === subN ? extEnd : 0.01);
               const spanLen = d1 - d0;
-              if (spanLen < 0.45) return;
+              if (spanLen < 0.40) return;
               const dMid = (d0 + d1) * 0.5;
               const mx = x0 + ux * dMid + nx * side * edgeOff;
               const mz = z0 + uz * dMid + nz * side * edgeOff;
-              edgeTargetArr.push({ x: mx, z: mz, len: spanLen + 0.02, w: LINE_W, rotY: ang });
+              edgeTargetArr.push({ x: mx, z: mz, len: spanLen, w: LINE_W, rotY: ang });
             };
             for (let s = 0; s < subN; s++) {
               const dMid = (s + 0.5) * subL;
@@ -1835,7 +1859,7 @@ export function buildStandardRoadsV3({
       }
     }
 
-    // 4d) 严格对齐 标准一级道路标线模板（LINE_W=0.16m, DASH_LEN=3.40m, DASH_PITCH=7.00m, EDGE_INSET=0.60m）：
+    // 4d) 严格对齐 hibuaa 官方一级道路标线模板（LINE_W=0.16m, DASH_LEN=3.40m, DASH_PITCH=7.00m, EDGE_INSET=0.60m）：
     //     ① 有中分带隔离的双幅单向路 → 内侧黄实边线(0.25m贴道牙) + 外侧白实边线(0.60m) + 等宽白虚分道线(0.16m×3.40m@7.00m)
     //     ② 双向 ≥4 车道（含合并双幅）→ 中央双黄实线(0.16m, ±0.20m 净缝 0.24m) + 对称等宽白虚分道线(0.16m×3.40m@7.00m)
     //     ③ 常规双向 2 车道及无中分带的校内单向路 → 中央黄虚线(0.16m×3.40m@7.00m) + 两侧白实边线(0.60m)
@@ -2122,6 +2146,25 @@ export function buildStandardRoadsV3({
       );
       outerCurbCount++;
     }
+    // 5c-extra) 一级主干道外侧优角转弯圆弧白实边线桥接（0.00mm 无断缝！）
+    if (oa.armA.width >= 6.8 && oa.armB.width >= 6.8 && !oa.isStone && !oa.armA.chain.suppressMarkings && !oa.armB.chain.suppressMarkings) {
+      const wSegs = Math.max(4, Math.ceil(oa.dAng * rMid / 1.1));
+      for (let wi = 0; wi < wSegs; wi++) {
+        const t0 = wi / wSegs, t1 = (wi + 1) / wSegs;
+        const a0 = oa.angA + oa.dAng * t0, a1 = oa.angA + oa.dAng * t1;
+        const rw0 = (oa.rA + (oa.rB - oa.rA) * t0) - EDGE_INSET;
+        const rw1 = (oa.rA + (oa.rB - oa.rA) * t1) - EDGE_INSET;
+        const p0x = oa.node.x + Math.cos(a0) * rw0, p0z = oa.node.z + Math.sin(a0) * rw0;
+        const p1x = oa.node.x + Math.cos(a1) * rw1, p1z = oa.node.z + Math.sin(a1) * rw1;
+        const wmx = (p0x + p1x) * 0.5, wmz = (p0z + p1z) * 0.5;
+        if (inErxiaomenYellowBox(wmx, wmz, 11.5) || inAnyCrosswalkAlong(wmx, wmz, ZEBRA_LEN * 0.5 + 0.55, 1.0)) continue;
+        const wdx = p1x - p0x, wdz = p1z - p0z;
+        const wlen = Math.hypot(wdx, wdz);
+        if (wlen > 0.08) {
+          whiteLineInstances.push({ x: wmx, z: wmz, len: wlen + 0.06, w: LINE_W, rotY: -Math.atan2(wdz, wdx) });
+        }
+      }
+    }
     if (oa.hasSidewalk && oa.swWA > 0.5 && oa.swWB > 0.5) {
       const swMid = (oa.swWA + oa.swWB) * 0.5;
       const sx = oa.node.x + Math.cos(midA) * (rMid + CURB_W + swMid * 0.5);
@@ -2187,8 +2230,8 @@ export function buildStandardRoadsV3({
       });
     }
 
-    // 6b) 斑马线两端人行道过街花岗岩导流垫石（严格居中嵌入已建成人行道宽带内，与道路 0.000° 平行，绝不压路缘或伸出草坪！）
-    if (hasSidewalk && swW >= 1.5) {
+    // 6b) 斑马线两端人行道过街花岗岩导流垫石（可由 enableCrossingPads 控制关闭，杜绝斑马线在人行道上伸出多余铺装块！）
+    if (enableCrossingPads && hasSidewalk && swW >= 1.5) {
       const padDepth = Math.min(1.65, swW - 0.36);
       const padCenterOff = hw + CURB_W + swW * 0.5;
       for (const side of [-1, 1]) {

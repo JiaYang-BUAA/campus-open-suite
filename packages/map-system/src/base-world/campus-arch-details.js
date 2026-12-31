@@ -403,10 +403,12 @@ export function buildSatelliteBuildingDetails(bldgGroup, buildings, {
         : (winStyle === 'ribbon' ? 8.5 : ((cat === 'dorm' || cat === 'residential') ? 4.4 : 5.2));
       const bayPad = winStyle === 'ribbon' ? 0.16 : (winStyle === 'curtain' ? 0.34 : 0.58);
 
-      // 街景实证层间腰线 / 阳台挑板（仅针对已校准临街楼，外扩 +0.14m 零共面）
-      if (sf && (sf.hasStringCourse || winStyle === 'ribbon' || winStyle === 'balcony')) {
-        const scStep = numFloors > 10 ? 2 : 1;
-        const scOuter = buildOffsetRing(pts, winStyle === 'balcony' ? 0.17 : 0.12);
+      // 街景实证层间腰线 / 1F 裙房挑檐线 / 阳台挑板（外扩 +0.14m 零共面，提升临街建筑立面节奏感）
+      if (sf && (sf.hasStringCourse || winStyle === 'ribbon' || winStyle === 'balcony' || numFloors >= 2)) {
+        const scStep = (sf.hasStringCourse || winStyle === 'ribbon' || winStyle === 'balcony')
+          ? (numFloors > 10 ? 2 : 1)
+          : numFloors; // 默认至少给临街楼加 1F 裙房水平檐线
+        const scOuter = buildOffsetRing(pts, winStyle === 'balcony' ? 0.17 : 0.13);
         const scInner = buildOffsetRing(pts, 0.01);
         for (let f = 1; f < numFloors; f += scStep) {
           const sy = roofBaseY + 1.35 + f * floorH;
@@ -420,6 +422,9 @@ export function buildSatelliteBuildingDetails(bldgGroup, buildings, {
         }
       }
 
+      const sillRGB = [trimRGB[0] * 0.95, trimRGB[1] * 0.95, trimRGB[2] * 0.95];
+      const mullRGB = hexToLinRGB(0x3a424c);
+      const wantFacadeCraft = Boolean(sf) || (h <= 42 && area <= 4200);
       for (let i = 0; i < n; i++) {
         const a = pts[i], c = pts[(i + 1) % n];
         const dx = c[0] - a[0], dz = c[1] - a[1];
@@ -428,6 +433,8 @@ export function buildSatelliteBuildingDetails(bldgGroup, buildings, {
         const ux = dx / segLen, uz = dz / segLen;
         const nx = dz / segLen, nz = -dx / segLen;
         const off = 0.055;
+        const mullOff = 0.082; // 严格高于玻璃 27mm，零共面 Z-fighting
+        const sillOff = 0.105; // 凸出窗台线脚，层次分明
         const bays = Math.max(1, Math.min(28, Math.floor((segLen - 1.2) / bayPitch)));
         const usedSpan = bays * bayPitch;
         const sStart = (segLen - usedSpan) * 0.5;
@@ -439,7 +446,8 @@ export function buildSatelliteBuildingDetails(bldgGroup, buildings, {
           for (let bi = 0; bi < bays; bi++) {
             const s0 = sStart + bi * bayPitch + bayPad;
             const s1 = sStart + (bi + 1) * bayPitch - bayPad;
-            if (s1 - s0 < 0.8) continue;
+            const spanW = s1 - s0;
+            if (spanW < 0.8) continue;
             pushQuad(
               glassBkt,
               [a[0] + ux * s0 + nx * off, wy0, a[1] + uz * s0 + nz * off],
@@ -448,6 +456,34 @@ export function buildSatelliteBuildingDetails(bldgGroup, buildings, {
               [a[0] + ux * s0 + nx * off, wy1, a[1] + uz * s0 + nz * off],
               nx, 0, nz, rgb[0], rgb[1], rgb[2],
             );
+            // 窗台石线脚 + 竖向分格窗梃（大运村/学院路同款精致开窗层次，0 额外 DrawCall！）
+            if (wantFacadeCraft) {
+              const sw0 = Math.max(0.15, s0 - 0.08);
+              const sw1 = Math.min(segLen - 0.15, s1 + 0.08);
+              pushQuad(
+                trimBkt,
+                [a[0] + ux * sw0 + nx * sillOff, wy0 - 0.12, a[1] + uz * sw0 + nz * sillOff],
+                [a[0] + ux * sw1 + nx * sillOff, wy0 - 0.12, a[1] + uz * sw1 + nz * sillOff],
+                [a[0] + ux * sw1 + nx * sillOff, wy0 - 0.01, a[1] + uz * sw1 + nz * sillOff],
+                [a[0] + ux * sw0 + nx * sillOff, wy0 - 0.01, a[1] + uz * sw0 + nz * sillOff],
+                nx, 0, nz, sillRGB[0], sillRGB[1], sillRGB[2],
+              );
+              if (spanW >= 2.0) {
+                const nMulls = spanW >= 5.0 ? 2 : 1;
+                for (let mi = 1; mi <= nMulls; mi++) {
+                  const sm = s0 + (spanW * mi) / (nMulls + 1);
+                  const mw = 0.055;
+                  pushQuad(
+                    trimBkt,
+                    [a[0] + ux * (sm - mw) + nx * mullOff, wy0 + 0.02, a[1] + uz * (sm - mw) + nz * mullOff],
+                    [a[0] + ux * (sm + mw) + nx * mullOff, wy0 + 0.02, a[1] + uz * (sm + mw) + nz * mullOff],
+                    [a[0] + ux * (sm + mw) + nx * mullOff, wy1 - 0.02, a[1] + uz * (sm + mw) + nz * mullOff],
+                    [a[0] + ux * (sm - mw) + nx * mullOff, wy1 - 0.02, a[1] + uz * (sm - mw) + nz * mullOff],
+                    nx, 0, nz, mullRGB[0], mullRGB[1], mullRGB[2],
+                  );
+                }
+              }
+            }
           }
         }
       }
@@ -486,7 +522,7 @@ export function buildSatelliteBuildingDetails(bldgGroup, buildings, {
     const winBandMat = new THREE.MeshStandardMaterial({
       color: 0xffffff, vertexColors: true, roughness: 0.88, metalness: 0.0, envMapIntensity: 0.0,
     });
-    winBandMat.userData = { _disposableCampusMat: true };
+    winBandMat.userData = { _disposableCampusMat: true, _isWindowGlass: true };
     const m = new THREE.Mesh(winGeo, winBandMat);
     m.name = `${prefix}_3A_FacadeWindowBands`;
     m.castShadow = false;

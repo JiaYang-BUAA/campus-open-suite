@@ -1323,19 +1323,37 @@ export function snapLawnsToParallelConstraints(lawnItems, boundaryEdges = [], {
     }
 
     // 3) 折叠同一直线约束上的冗余共线中间点（把 10 点阶梯压成 2 点笔直线段！）
+    //    ★ 严守累积弦误差 <= 0.08m（逐点校验 pAnchor -> pNext 对所有已跳过的中间点），
+    //      直段依旧压成 2 点笔直线，弯道弧线则 100% 保持 <= 0.08m 顺滑同心圆弧，彻底消除 20m 直弦月牙空洞！
     const out = [];
+    let skippedBuf = [];
     for (let i = 0; i < n; i++) {
-      const pPrev = refined[(i - 1 + n) % n];
       const pCur = refined[i];
       const pNext = refined[(i + 1) % n];
       const mPrev = matches[(i - 1 + n) % n];
       const mCur = matches[i];
       const mNext = matches[(i + 1) % n];
-      if (didSnap[i] && mCur && !mCur.isCorner && mPrev && mNext && mCur.seg.groupId === mPrev.seg.groupId && mCur.seg.groupId === mNext.seg.groupId) {
-        const dLine = Math.sqrt(distSqPtSeg(pCur[0], pCur[1], pPrev[0], pPrev[1], pNext[0], pNext[1]));
-        if (dLine < 0.12) { collapsedVerts++; continue; }
+      const pAnchor = out.length > 0 ? out[out.length - 1] : refined[(i - 1 + n) % n];
+      let canDrop = false;
+      if (out.length > 0 && didSnap[i] && mCur && !mCur.isCorner && mPrev && mNext && mCur.seg.groupId === mPrev.seg.groupId && mCur.seg.groupId === mNext.seg.groupId) {
+        if (distSqPtSeg(pCur[0], pCur[1], pAnchor[0], pAnchor[1], pNext[0], pNext[1]) <= 0.08 * 0.08) {
+          canDrop = true;
+          for (let sk = 0; sk < skippedBuf.length; sk++) {
+            const sp = skippedBuf[sk];
+            if (distSqPtSeg(sp[0], sp[1], pAnchor[0], pAnchor[1], pNext[0], pNext[1]) > 0.08 * 0.08) {
+              canDrop = false;
+              break;
+            }
+          }
+        }
       }
-      out.push(pCur);
+      if (canDrop) {
+        skippedBuf.push(pCur);
+        collapsedVerts++;
+      } else {
+        out.push(pCur);
+        skippedBuf = [];
+      }
     }
 
     let cleaned = roundPolyCm(out);

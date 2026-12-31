@@ -99,6 +99,177 @@ export function buildClosedMiterBandGeo(polyXZ, innerOff, outerOff, yBot, yTop) 
 }
 
 /**
+ * 沿封闭湖岸 / 湖心岛构造丝滑无描边的 C2 余弦自然绿草斜坡（零直角竖坎、零黑边描线、零 Z-fighting！）
+ * - profile: Array<[offsetM, y]>，offsetM > 0 向外（向陆地），offsetM < 0 向内（入水下坡脚）
+ * - 自动锁死外沿与水下坡脚法线为 (0, 1, 0)，彻底消除 pixel-pass 边缘检测黑线与草坪接缝折痕！
+ */
+export function buildClosedSlopedBankGeo(polyXZ, profile, { clampOuter = null } = {}) {
+  if (!Array.isArray(polyXZ) || polyXZ.length < 3 || !Array.isArray(profile) || profile.length < 2) return null;
+  const pts = _signedAreaXZ(polyXZ) < 0 ? [...polyXZ].reverse() : polyXZ;
+  const n = pts.length;
+  const norms = [];
+  for (let i = 0; i < n; i++) {
+    const prev = pts[(i - 1 + n) % n];
+    const cur = pts[i];
+    const next = pts[(i + 1) % n];
+    let dx1 = cur[0] - prev[0], dz1 = cur[1] - prev[1];
+    let dx2 = next[0] - cur[0], dz2 = next[1] - cur[1];
+    const l1 = Math.hypot(dx1, dz1) || 1;
+    const l2 = Math.hypot(dx2, dz2) || 1;
+    dx1 /= l1; dz1 /= l1; dx2 /= l2; dz2 /= l2;
+    const n1x = dz1, n1z = -dx1;
+    const n2x = dz2, n2z = -dx2;
+    let mx = n1x + n2x, mz = n1z + n2z;
+    const ml = Math.hypot(mx, mz);
+    let ms = 1.0;
+    if (ml < 1e-4) { mx = n1x; mz = n1z; }
+    else {
+      mx /= ml; mz /= ml;
+      const dot = mx * n1x + mz * n1z;
+      ms = Math.min(1.45, 1.0 / Math.max(0.55, dot));
+    }
+    const outerMul = typeof clampOuter === 'function' ? clampOuter(cur[0], cur[1], mx, mz) : 1.0;
+    norms.push([mx * ms, mz * ms, Math.max(0.25, Math.min(1.0, outerMul))]);
+  }
+
+  const R = profile.length;
+  const rings = [];
+  for (let r = 0; r < R; r++) {
+    const [off, y] = profile[r];
+    const ring = [];
+    for (let i = 0; i < n; i++) {
+      const [nx, nz, oMul] = norms[i];
+      const effOff = off > 0 ? off * oMul : off;
+      ring.push([pts[i][0] + nx * effOff, y, pts[i][1] + nz * effOff]);
+    }
+    rings.push(ring);
+  }
+
+  const pos = new Float32Array(R * n * 3);
+  const uvs = new Float32Array(R * n * 2);
+  for (let r = 0; r < R; r++) {
+    for (let i = 0; i < n; i++) {
+      const p = rings[r][i];
+      const o3 = (r * n + i) * 3;
+      pos[o3] = p[0]; pos[o3 + 1] = p[1]; pos[o3 + 2] = p[2];
+      const o2 = (r * n + i) * 2;
+      uvs[o2] = p[0] * 0.25; uvs[o2 + 1] = p[2] * 0.25;
+    }
+  }
+
+  // 验证首四边形绕向确保坡面法线严格朝 +Y（向上）
+  const a0 = rings[0][0], a1 = rings[0][1], b0 = rings[1][0];
+  const nyTest = (a1[2] - a0[2]) * (b0[0] - a0[0]) - (a1[0] - a0[0]) * (b0[2] - a0[2]);
+  const flip = nyTest < 0;
+  const idx = [];
+  for (let r = 0; r < R - 1; r++) {
+    for (let i = 0; i < n; i++) {
+      const j = (i + 1) % n;
+      const v00 = r * n + i, v01 = r * n + j;
+      const v10 = (r + 1) * n + i, v11 = (r + 1) * n + j;
+      if (flip) idx.push(v00, v11, v01, v00, v10, v11);
+      else idx.push(v00, v01, v11, v00, v11, v10);
+    }
+  }
+
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  // C1 法线锁：首尾贴地与入水环顶点法线统一锁为 (0, 1, 0)，彻底杜绝 Sobel 描边黑线
+  const nor = geo.attributes.normal;
+  for (let i = 0; i < n; i++) {
+    nor.setXYZ(i, 0, 1, 0);
+    nor.setXYZ((R - 1) * n + i, 0, 1, 0);
+  }
+  nor.needsUpdate = true;
+  return geo;
+}
+
+/**
+ * 沿开放河道单侧构造丝滑无描边自然绿草斜坡（替代扁平硬描边石条）
+ * side = +1（右侧法线 +dz,-dx）或 -1（左侧），profile 为 Array<[distFromBankM, y]>（>0 向陆地，<0 入水）
+ */
+export function buildOpenSlopedBankGeo(pathXZ, halfW, side, profile) {
+  if (!Array.isArray(pathXZ) || pathXZ.length < 2 || !Array.isArray(profile) || profile.length < 2) return null;
+  const n = pathXZ.length;
+  const norms = [];
+  for (let i = 0; i < n; i++) {
+    let n1x, n1z, n2x, n2z;
+    if (i === 0) {
+      const dx = pathXZ[1][0] - pathXZ[0][0], dz = pathXZ[1][1] - pathXZ[0][1];
+      const l = Math.hypot(dx, dz) || 1;
+      n1x = n2x = dz / l; n1z = n2z = -dx / l;
+    } else if (i === n - 1) {
+      const dx = pathXZ[n - 1][0] - pathXZ[n - 2][0], dz = pathXZ[n - 1][1] - pathXZ[n - 2][1];
+      const l = Math.hypot(dx, dz) || 1;
+      n1x = n2x = dz / l; n1z = n2z = -dx / l;
+    } else {
+      let dx1 = pathXZ[i][0] - pathXZ[i - 1][0], dz1 = pathXZ[i][1] - pathXZ[i - 1][1];
+      let dx2 = pathXZ[i + 1][0] - pathXZ[i][0], dz2 = pathXZ[i + 1][1] - pathXZ[i][1];
+      const l1 = Math.hypot(dx1, dz1) || 1, l2 = Math.hypot(dx2, dz2) || 1;
+      dx1 /= l1; dz1 /= l1; dx2 /= l2; dz2 /= l2;
+      n1x = dz1; n1z = -dx1; n2x = dz2; n2z = -dx2;
+    }
+    let mx = n1x + n2x, mz = n1z + n2z;
+    const ml = Math.hypot(mx, mz);
+    let ms = 1.0;
+    if (ml < 1e-4) { mx = n1x; mz = n1z; }
+    else { mx /= ml; mz /= ml; ms = Math.min(1.45, 1.0 / Math.max(0.55, mx * n1x + mz * n1z)); }
+    norms.push([mx * ms * side, mz * ms * side]);
+  }
+
+  const R = profile.length;
+  const rings = [];
+  for (let r = 0; r < R; r++) {
+    const [dBank, y] = profile[r];
+    const off = halfW + dBank;
+    const ring = [];
+    for (let i = 0; i < n; i++) {
+      ring.push([pathXZ[i][0] + norms[i][0] * off, y, pathXZ[i][1] + norms[i][1] * off]);
+    }
+    rings.push(ring);
+  }
+
+  const pos = new Float32Array(R * n * 3);
+  const uvs = new Float32Array(R * n * 2);
+  for (let r = 0; r < R; r++) {
+    for (let i = 0; i < n; i++) {
+      const p = rings[r][i];
+      const o3 = (r * n + i) * 3;
+      pos[o3] = p[0]; pos[o3 + 1] = p[1]; pos[o3 + 2] = p[2];
+      const o2 = (r * n + i) * 2;
+      uvs[o2] = p[0] * 0.25; uvs[o2 + 1] = p[2] * 0.25;
+    }
+  }
+  const a0 = rings[0][0], a1 = rings[0][1], b0 = rings[1][0];
+  const nyTest = (a1[2] - a0[2]) * (b0[0] - a0[0]) - (a1[0] - a0[0]) * (b0[2] - a0[2]);
+  const flip = nyTest < 0;
+  const idx = [];
+  for (let r = 0; r < R - 1; r++) {
+    for (let i = 0; i < n - 1; i++) {
+      const v00 = r * n + i, v01 = r * n + (i + 1);
+      const v10 = (r + 1) * n + i, v11 = (r + 1) * n + (i + 1);
+      if (flip) idx.push(v00, v11, v01, v00, v10, v11);
+      else idx.push(v00, v01, v11, v00, v11, v10);
+    }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  geo.setIndex(idx);
+  geo.computeVertexNormals();
+  const nor = geo.attributes.normal;
+  for (let i = 0; i < n; i++) {
+    nor.setXYZ(i, 0, 1, 0);
+    nor.setXYZ((R - 1) * n + i, 0, 1, 0);
+  }
+  nor.needsUpdate = true;
+  return geo;
+}
+
+/**
  * 沿开放折线构造连续斜接条带（用于随曲折河岸蜿蜒的石砌驳岸压顶、曲线亲水步廊、曲线石缘，自动在桥口/支流口断开！）
  * leftOff / rightOff 按沿 path 行进方向的右侧法线 (+dz, -dx) 偏移（确保 rightOff > leftOff）。
  */

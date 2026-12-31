@@ -1,6 +1,6 @@
 {
   "name": "campus-open-suite",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "private": true,
   "description": "Compliance-first, zero-dependency modular 3D stylized watercolor-pixel campus engine & procedural articulated avatar suite (Workflow v5.0 Two-Step Build & Landscape Thinking, First-Person Roaming, HLOD & Layer-7 Shadow Proxies, Shared Base World & Interior Kit, FaceDNA v3, local MC skin decoder, plug-and-play maps/games/outfits).",
   "type": "module",
@@ -39,7 +39,8 @@
     "road-xray": "node packages/workflow-tools/src/campus_cli.mjs road-xray --campus=starter-template",
     "export-cocreator-kit": "node packages/workflow-tools/src/campus_cli.mjs export-cocreator-kit",
     "audit-seams": "node packages/workflow-tools/src/verify_shot.mjs --campus=starter-template --audit-seams --no-hud",
-    "check:starter": "node packages/workflow-tools/src/campus_cli.mjs check --campus=starter-template --all-gates"
+    "check:starter": "node packages/workflow-tools/src/campus_cli.mjs check --campus=starter-template --all-gates",
+    "ingest-pack": "node packages/workflow-tools/src/campus_cli.mjs ingest-pack"
   },
   "keywords": [
     "threejs",

@@ -25,9 +25,9 @@
 | **3. 一个全新校园小游戏 / 互动玩法** | `packages/minigames-system/plugins/<id>/`<br>（含 `manifest.json` + `index.js`，详见 [plugins/README.md](./packages/minigames-system/plugins/README.md)） | `npm run init-game -- --id=my-game --name="我的校园玩法"`<br>`npm run validate:dropins` |
 | **4. 一套全新 128×128 像素校服** | 新增 **1 个 JSON 文件**：`packages/avatar-studio/outfits/<id>.json`<br>（详见 [outfits/README.md](./packages/avatar-studio/outfits/README.md)） | `npm run validate:dropins` |
 
-> **两种公共投递通道（均永久保留署名）**：
+> **两种公共投递通道（均永久保留署名 + 双轨激励与母校常驻智能体 NPC 权益）**：
 > - **通道 1 · GitHub Pull Request（推荐开发者）**：Fork 仓库并提交 PR，CI 会自动跑完全套质检，维护方审阅后一键合入。
-> - **通道 2 · 打包直交维护者（免翻墙 · 无需会 Git）**：不熟 Git 的同学可直接通过站点公告公布的共创交流群或仓库 Issues，把你新建的那 1 个独立插卡文件夹（或 `.json` 文件）发给维护者，并说明「我已阅读并同意 `LICENSE` 与 `CLA.md`」，维护者审核放进对应目录即可生效，并在提交记录（`Co-authored-by`）与界面 `author` 中永久署名。
+> - **通道 2 · 共创技术协作群打包直交（免翻墙 · 无需会 Git）**：不熟 Git 的同学可直接加入站点公告公布的共创技术协作群（仅用于任务认领、技术交流与投递**脱敏纯代码包**，群内严禁传播实拍照片或有偿定制建校），把你新建的那 1 个独立插卡文件夹（或 `.json` 文件）发给维护者并说明「我已阅读并同意 `LICENSE` 与 `CLA.md`」，维护者审核放进对应目录即可生效，并在提交记录（`Co-authored-by`）、界面 `author`、站内星徽与常驻 NPC 名录中永久记录。
 
 ---
 
@@ -65,4 +65,4 @@ npm run check:starter        # 全套静态 + 实机 Chrome 3D + 治闪门禁（
 
 - **统一视觉美学**：请遵循 [docs/ART_STYLE_GUIDE.md](./docs/ART_STYLE_GUIDE.md)（水彩像素建筑、30 色校园和谐色卡、`#768` 物理玻璃、屋顶零杂物设备、128×128 像素角色规范）。
 - **Workflow v5.0 建模纪律**：详见 [docs/TWO_STEP_WORKFLOW.md](./docs/TWO_STEP_WORKFLOW.md)、[docs/LANDSCAPE_HARD_RULES.md](./docs/LANDSCAPE_HARD_RULES.md)、[WORKFLOW.md](./WORKFLOW.md)、[skills/campus-builder/SKILL.md](./skills/campus-builder/SKILL.md) 与 [skills/landscape-design-thinking/SKILL.md](./skills/landscape-design-thinking/SKILL.md)。
-- **严禁提交**：任何**实拍参考照片**（参考图仅保留在贡献者自己电脑，绝不上传至 GitHub 或 QQ 群！）、真实 API Key / 密码 / Webhook、`.db` 数据库、真实房间号/校徽/商标 Logo、涉密目标、或大于 `8 MB` 的文件。
+- **严禁提交与严禁收费定制**：本项目纯开源非商用，**不接有偿建校定制、不设付费插队**；**严禁向本站、GitHub 或交流群上传任何实拍参考照片、军校/涉密场所资料、安防消防设备图、人脸车牌隐私**、真实 API Key / 密码 / Webhook、`.db` 数据库、真实房间号/校徽/商标 Logo、或大于 `8 MB` 的文件。仅提交经 `npm run hygiene` 脱敏校验的纯代码与 JSON。

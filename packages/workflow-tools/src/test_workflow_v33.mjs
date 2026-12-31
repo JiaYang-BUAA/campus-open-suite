@@ -979,6 +979,47 @@ export function buildPlainBox() {
     `exports_ok`
   );
 
+  // T44: v1.6.0 hiunigo-pack/1.0 ground-building separation (ingest-pack positive & negative GLB + clearance-guard)
+  const { createRoadClearanceIndex } = await import(pathToFileURL(path.join(REPO_ROOT, 'packages', 'world-kits', 'src', 'campus-clearance-guard.js')).href);
+  const { ingestCocreatorScene } = await import(pathToFileURL(path.join(REPO_ROOT, 'packages', 'world-kits', 'src', 'campus-cocreator-loader.js')).href);
+  const rcIdx = createRoadClearanceIndex([{ pts: [[-50, 0], [50, 0]], width: 8.0, swL: 1.5, swR: 1.5 }]);
+  const clipped = rcIdx.clipPolylineToRoadEdge([[0, 20], [0, -5]], { stopAt: 'asphalt', marginM: 0.25 });
+  const retreated = rcIdx.retreatBoxOutsideRoad({ cx: 0, cz: 3.0, w: 6, d: 4, yaw: 0 }, { padM: 0.5, includeSidewalk: false });
+  const packTestDir = path.join(sDir, 'pack_v16_test');
+  fs.mkdirSync(packTestDir, { recursive: true });
+  const mkTinyGlb = (outP, matName, extraNodes = []) => {
+    const gltf = { asset: { version: '2.0' }, scene: 0, scenes: [{ nodes: [0, ...extraNodes.map((_, i) => i + 1)] }], nodes: [{ name: 'Bldg_Demo', mesh: 0 }, ...extraNodes], materials: [{ name: matName }], meshes: [{ name: 'DemoMesh', primitives: [{ attributes: { POSITION: 0 }, material: 0 }] }], buffers: [{ byteLength: 36 }], bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: 36 }], accessors: [{ bufferView: 0, componentType: 5126, count: 3, type: 'VEC3' }] };
+    const jr = Buffer.from(JSON.stringify(gltf), 'utf8'); const jp = (4 - (jr.length % 4)) % 4; const jc = Buffer.concat([jr, Buffer.alloc(jp, 0x20)]);
+    const bc = Buffer.alloc(36, 0); const tl = 12 + 8 + jc.length + 8 + bc.length;
+    const h = Buffer.alloc(12); h.writeUInt32LE(0x46546c67, 0); h.writeUInt32LE(2, 4); h.writeUInt32LE(tl, 8);
+    const jh = Buffer.alloc(8); jh.writeUInt32LE(jc.length, 0); jh.writeUInt32LE(0x4e4f534a, 4);
+    const bh = Buffer.alloc(8); bh.writeUInt32LE(bc.length, 0); bh.writeUInt32LE(0x004e4942, 4);
+    fs.writeFileSync(outP, Buffer.concat([h, jh, jc, bh, bc]));
+  };
+  const pkJson = path.join(packTestDir, 'pack.json');
+  const pkGlb = path.join(packTestDir, 'model.glb');
+  fs.writeFileSync(pkJson, JSON.stringify({ schemaVersion: 'hiunigo-pack/1.0', campusId: TMP_ID, displayName: 'Test Pack', layerMode: 'buildings_only', author: 'CI', bounds: { minX: -50, maxX: 50, minZ: -50, maxZ: 50 }, asset: { url: './model.glb', format: 'glb' } }), 'utf8');
+  mkTinyGlb(pkGlb, 'hiu_mat:wall_warm', [{ name: 'hiu_slot:tree:ginkgo', translation: [5, 0, 5] }]);
+  const t44Pass = runCli(['ingest-pack', `--pack=${path.relative(REPO_ROOT, pkJson).replace(/\\/g, '/')}`]);
+  mkTinyGlb(pkGlb, 'asphalt_road', [{ name: 'cctv_camera_01', translation: [0, 2, 0] }]);
+  const t44Fail = runCli(['ingest-pack', `--pack=${path.relative(REPO_ROOT, pkJson).replace(/\\/g, '/')}`]);
+  const clipEndZ = Array.isArray(clipped) && clipped[0] ? clipped[0][clipped[0].length - 1]?.[1] : undefined;
+  assertCase(
+    'T44 v1.6.0 hiunigo-pack/1.0 ingest-pack (clean PASS / dirty FAIL) + campus-clearance-guard + universal cocreator loader',
+    typeof ingestCocreatorScene === 'function' && Array.isArray(clipped) && clipped.length >= 1 && clipEndZ >= 4.0 && !retreated.ok && retreated.dz > 3.0 && t44Pass.code === 0 && t44Fail.code !== 0,
+    `clipEnd=${clipEndZ?.toFixed(2)} pass=${t44Pass.code} fail=${t44Fail.code}`
+  );
+
+  // T45: v1.6.0 export-cocreator-kit v2.0 exports starter-template with pack/ template + check-pack.mjs local self-check PASS
+  const kitOutTmp = path.join(sDir, 'starter_kit_v20');
+  const t45Exp = runCli(['export-cocreator-kit', '--campus=starter-template', `--out=${kitOutTmp}`, '--no-zip']);
+  const t45Chk = runScript(path.join(kitOutTmp, 'check-pack.mjs'), []);
+  assertCase(
+    'T45 v1.6.0 export-cocreator-kit v2.0 bundles pack/ + check-pack.mjs & passes local self-check with 0 missing imports',
+    t45Exp.code === 0 && t45Chk.code === 0 && fs.existsSync(path.join(kitOutTmp, 'pack', 'pack.json')) && fs.existsSync(path.join(kitOutTmp, 'pack', 'self_check_receipt.json')),
+    `exp=${t45Exp.code} chk=${t45Chk.code}`
+  );
+
   console.log(`\nWORKFLOW_V50_SELFTEST_SUMMARY: PASSED=${passed}, FAILED=${failed}`);
   process.exitCode = failed === 0 ? 0 : 1;
 } finally {

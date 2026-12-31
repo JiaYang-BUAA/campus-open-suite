@@ -1,7 +1,7 @@
 /**
  * 全站通用高校 · Stage 3A 多源卫星高精度 3D 校园基座构建引擎（maps/_shared/campus-base-world.js）
  *
- * 汇总多校实测建校经验与 AGENTS.md 硬红线：
+ * 汇总学院路 / 清华 / 北大全部实测经验与 AGENTS.md 硬红线：
  *   1. 紧凑纯净矩形沙盘（紧贴 MAP_BOUNDS，无超大空旷地盘、无远山环）；
  *   2. 校外极简灰模（0xc5cbc7 底盘 + 0x9ca7b2/0xb1bcc7 纯几何体块，castShadow=false，零绿地、零树、零窗贴图）；
  *   3. 校内主地坪 + 官方飞地 + 4.0m 世界米制 UV + 自动开洞围墙（按校门与跨界道路自动切口）；
@@ -9,7 +9,7 @@
  *   5. 1.50m 精确建筑硬质散水带（消灭 1m 栅格啃墙锯齿与贴墙绿护城河）；
  *   6. 水彩生态水系（campus-water-shader 实时倒影 + 岸距水深 + 二阶斜接石砌驳岸 + 湖心岛）；
  *   7. 2D 布尔并集 + R=0.72m 步行圆角步径网（campus-ruler-paths.js）；
- *   8. Campus Open Suite 标准一级道路编译器（campus-roads-builder.js v3.1：任意夹角圆角、12 段圆弧路缘与工字砖人行道、标准标线）；
+ *   8. hibuaa 标准一级道路编译器（campus-roads-builder.js v3.1：任意夹角圆角、12 段圆弧路缘与工字砖人行道、标准标线）；
  *   9. 自动跨水汉白玉栏杆石桥（按单侧真实过水区间裁切，绝不超伸上干地人行道）；
  *  10. 标准 3D 运动场馆（campus-sports-kit.js：体育场跑道/球门/角旗 + 篮/排/网球场）；
  *  11. Stage 3A 诚实真实多边形白模建筑（含院落镂空、法线拆墙/顶、剔除底面、零屋顶设备、支持 whiteboxExcludeIds 与穿门洞口）；
@@ -17,13 +17,19 @@
  *  13. 全程调用 ensureCampus3to2SharedMaterials(root) 与学院路/清华 100% 同源着色。
  */
 import * as THREE from '../../../../vendor/three/build/three.module.js';
-import { createCozyTreeGroup } from '../../../world-kits/src/campus-cozy-trees.js';
+import { createCozyTreeGroup, computeWillowLeanRotY } from '../../../world-kits/src/campus-cozy-trees.js';
 import { ensureCampus3to2SharedMaterials } from '../../../world-kits/src/campus-foliage-3to2.js';
 import { resetCampusCarRegistry, finalizeCampusCarRegistry } from '../../../world-kits/src/campus-cars.js';
 import { resetCampusBikeRegistry, finalizeCampusBikeRegistry } from '../../../world-kits/src/campus-bikes.js';
-import { buildClosedMiterBandGeo, buildOpenMiterBandGeo } from '../../../world-kits/src/campus-water-kit.js';
+import {
+  buildClosedMiterBandGeo,
+  buildOpenMiterBandGeo,
+  buildClosedSlopedBankGeo,
+  buildOpenSlopedBankGeo,
+} from '../../../world-kits/src/campus-water-kit.js';
 import { createPrefabKitBuilder } from '../../../world-kits/src/campus-prefab-kit.js';
 import { buildMeteredGraniteCurbGeo, buildBooleanFilletedFootwayNetwork } from '../../../world-kits/src/campus-ruler-paths.js';
+import { createRoadClearanceIndex } from '../../../world-kits/src/campus-clearance-guard.js';
 import { getSharedGraniteCurbMat } from '../../../world-kits/src/campus-lawn-curbs.js';
 import { CAMPUS_ASPHALT_MAT, CAMPUS_CURB_GRAY_MAT } from '../../../world-kits/src/campus-materials.js';
 import { sampleSatBiome } from '../../../world-kits/src/campus-sat-ground.js';
@@ -32,6 +38,11 @@ import {
   getSharedUnderwaterGrassBedMat,
   buildMultiWaterDepthTex,
 } from '../../../world-kits/src/campus-water-shader.js';
+import {
+  addCampusAquaticFloraBatch,
+  generateLakeShoreAquaticSpecs,
+} from '../../../world-kits/src/campus-aquatic-plants.js';
+import { createCampusLakeWaterfowl } from '../../../world-kits/src/campus-waterfowl.js';
 import {
   addStandardTrackStadium,
   addStandardBasketballCourt,
@@ -44,8 +55,17 @@ import { createCampusRoadScale, ROAD_CURB_W } from './campus-road-scale.js';
 import { buildStandardRoadsV3, applyWorldPlanarUVTile } from './campus-roads-builder.js';
 import { snapLawnsToParallelConstraints } from './campus-block-lawns.js';
 import { buildSatelliteBuildingDetails } from './campus-arch-details.js';
-import { buildCampusPerimeterKit } from './campus-perimeter-kit.js';
+import { buildCampusPerimeterKit, getSharedPerimeterMasonryTex } from './campus-perimeter-kit.js';
+import { buildCampusStreetscapeKit } from './campus-streetscape-kit.js';
+import { synthesizeMissingOuterBlocks } from './campus-outer-void-closure.js';
+import { synthesizePass1PerimeterSpec } from './campus-auto-perimeter.js';
 import { populateCampusAmbientLife } from './campus-ambient-life.js';
+import {
+  sanitizeCampusRoadsAgainstBuildings,
+  sanitizeCampusRoadsAgainstStadiums,
+  sanitizeCampusSportsLayout,
+  sanitizeAndRegularizeCampusLawns,
+} from './campus-layout-sanitizer.js';
 
 // ========================
 // 1. 通用几何与空间索引工具
@@ -282,8 +302,18 @@ export function buildFlatPolySlabGeo(outerRaw, holes, yTop, yBot = null) {
   return geo;
 }
 
-function appendSimpleRibbons(targetGeos, lines, getWidth, yTop, capSegs = 6) {
+function appendSimpleRibbons(targetGeos, lines, getWidth, yTop, capSegs = 6, clipBounds = null) {
   const seenCaps = new Map();
+  const clampX = (x) => (clipBounds ? Math.max(clipBounds.minX, Math.min(clipBounds.maxX, x)) : x);
+  const clampZ = (z) => (clipBounds ? Math.max(clipBounds.minZ, Math.min(clipBounds.maxZ, z)) : z);
+  const nearClipEdge = (x, z, r) => {
+    if (!clipBounds) return false;
+    const pad = r + 0.6;
+    return (
+      x <= clipBounds.minX + pad || x >= clipBounds.maxX - pad ||
+      z <= clipBounds.minZ + pad || z >= clipBounds.maxZ - pad
+    );
+  };
   for (const ln of lines) {
     const pts = ln.pts || ln.p || [];
     if (pts.length < 2) continue;
@@ -294,10 +324,10 @@ function appendSimpleRibbons(targetGeos, lines, getWidth, yTop, capSegs = 6) {
       const len = Math.hypot(dx, dz);
       if (len < 0.2) continue;
       const nx = -dz / len, nz = dx / len;
-      const p0x = x0 + nx * hw, p0z = z0 + nz * hw;
-      const p1x = x0 - nx * hw, p1z = z0 - nz * hw;
-      const p2x = x1 - nx * hw, p2z = z1 - nz * hw;
-      const p3x = x1 + nx * hw, p3z = z1 + nz * hw;
+      const p0x = clampX(x0 + nx * hw), p0z = clampZ(z0 + nz * hw);
+      const p1x = clampX(x0 - nx * hw), p1z = clampZ(z0 - nz * hw);
+      const p2x = clampX(x1 - nx * hw), p2z = clampZ(z1 - nz * hw);
+      const p3x = clampX(x1 + nx * hw), p3z = clampZ(z1 + nz * hw);
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute([
         p0x, yTop, p0z, p2x, yTop, p2z, p1x, yTop, p1z,
@@ -314,6 +344,7 @@ function appendSimpleRibbons(targetGeos, lines, getWidth, yTop, capSegs = 6) {
       targetGeos.push(geo);
     }
     for (const [x, z] of pts) {
+      if (nearClipEdge(x, z, hw)) continue;
       const k = `${Math.round(x * 2)}_${Math.round(z * 2)}`;
       const prev = seenCaps.get(k);
       if (!prev || hw > prev.r) seenCaps.set(k, { x, z, r: hw });
@@ -325,6 +356,512 @@ function appendSimpleRibbons(targetGeos, lines, getWidth, yTop, capSegs = 6) {
     cg.translate(cap.x, yTop, cap.z);
     targetGeos.push(cg);
   }
+}
+
+/**
+ * 外围市政道路拓扑净化器 v3（图论级彻底根治悬空断头路、距边界断节、T 型出头短桩、微缝脱节、穿校侵入短桩与截断主干道）
+ *   1. 近距吸附闭口：距离其它外围路 <= 11.5m 或校内路 <= 12m 的悬空端点自动延接至交点；
+ *   2. 边界平齐延展：所有距 MAP_BOUNDS <= 28m 的未连接端点沿切线平滑延展至沙盘外框（0.0m 平齐），消灭距边 3–20m 悬空断头；
+ *   3. 主干道延边补齐：宽 >= 8.5m 且指向 MAP_BOUNDS 外框（<= 125m）且不穿校内腹地的被截主干道沿切线延展至沙盘边缘；
+ *   4. T 型出头短桩裁平 + 校内侵入短桩裁回 + 图论 12 轮收敛剪叶：彻底消灭穿过交叉口后伸出的出头路与悬空死胡同分支！
+ */
+export function cleanOutsideRoadsForStreetscape(rawRoads, mapBounds, planRoads = [], gates = [], campusPolys = []) {
+  if (!Array.isArray(rawRoads) || !rawRoads.length) return [];
+  const distToBorder = (pt) => {
+    if (!mapBounds) return Infinity;
+    return Math.min(
+      Math.abs(pt[0] - mapBounds.minX), Math.abs(mapBounds.maxX - pt[0]),
+      Math.abs(pt[1] - mapBounds.minZ), Math.abs(mapBounds.maxZ - pt[1]),
+    );
+  };
+  const nearBorder = (pt, pad = 2.5) => distToBorder(pt) <= pad;
+  const nearGate = (pt, tol = 18) => {
+    for (const g of gates) {
+      if (Number.isFinite(g?.x) && Number.isFinite(g?.z) && Math.hypot(pt[0] - g.x, pt[1] - g.z) <= tol) return true;
+    }
+    return false;
+  };
+  const closestOnSeg = (px, pz, ax, az, bx, bz) => {
+    const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz;
+    if (l2 < 1e-8) return { d: Math.hypot(px - ax, pz - az), x: ax, z: az };
+    const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / l2));
+    const qx = ax + dx * t, qz = az + dz * t;
+    return { d: Math.hypot(px - qx, pz - qz), x: qx, z: qz };
+  };
+  const rayToBorder = (pt, ux, uz, maxDist = 125) => {
+    if (!mapBounds) return null;
+    let bestT = Infinity;
+    if (ux > 1e-4) { const t = (mapBounds.maxX - pt[0]) / ux; if (t > 0 && t < bestT) bestT = t; }
+    if (ux < -1e-4) { const t = (mapBounds.minX - pt[0]) / ux; if (t > 0 && t < bestT) bestT = t; }
+    if (uz > 1e-4) { const t = (mapBounds.maxZ - pt[1]) / uz; if (t > 0 && t < bestT) bestT = t; }
+    if (uz < -1e-4) { const t = (mapBounds.minZ - pt[1]) / uz; if (t > 0 && t < bestT) bestT = t; }
+    if (bestT > 0 && bestT <= maxDist) return [pt[0] + ux * bestT, pt[1] + uz * bestT];
+    return null;
+  };
+  const projectNearestBorder = (pt) => {
+    if (!mapBounds) return null;
+    const cands = [
+      [Math.abs(pt[0] - mapBounds.minX), [mapBounds.minX, pt[1]]],
+      [Math.abs(mapBounds.maxX - pt[0]), [mapBounds.maxX, pt[1]]],
+      [Math.abs(pt[1] - mapBounds.minZ), [pt[0], mapBounds.minZ]],
+      [Math.abs(mapBounds.maxZ - pt[1]), [pt[0], mapBounds.maxZ]],
+    ];
+    cands.sort((a, b) => a[0] - b[0]);
+    return cands[0][1];
+  };
+  const cPolys = (campusPolys || []).filter((p) => Array.isArray(p) && p.length >= 3);
+  const cBBoxes = cPolys.map(polyBBox);
+  const campusInteriorDepth = (px, pz) => {
+    for (let i = 0; i < cPolys.length; i++) {
+      const bb = cBBoxes[i];
+      if (px < bb.minX || px > bb.maxX || pz < bb.minZ || pz > bb.maxZ) continue;
+      if (ptInPolyXZ(px, pz, cPolys[i])) return distPtPolyEdgesXZ(px, pz, cPolys[i]);
+    }
+    return 0;
+  };
+  const segEntersCampusDeep = (a, b, minDepth = 6.0) => {
+    if (!cPolys.length) return false;
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+    const steps = Math.max(2, Math.ceil(len / 8));
+    for (let s = 1; s < steps; s++) {
+      const t = s / steps;
+      if (campusInteriorDepth(a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t) > minDepth) return true;
+    }
+    return false;
+  };
+  const inSegs = [];
+  for (const r of (planRoads || [])) {
+    const rp = r?.pts || r?.p;
+    if (!Array.isArray(rp) || rp.length < 2) continue;
+    const hw = Math.max(2.5, (Number(r.w || r.width) || 6.0) * 0.5);
+    for (let i = 0; i < rp.length - 1; i++) inSegs.push([rp[i][0], rp[i][1], rp[i + 1][0], rp[i + 1][1], hw]);
+  }
+  const nearestInRoadDist = (pt) => {
+    let best = Infinity;
+    for (const s of inSegs) {
+      const hit = closestOnSeg(pt[0], pt[1], s[0], s[1], s[2], s[3]);
+      if (hit.d < best) best = hit.d;
+    }
+    return best;
+  };
+
+  let list = rawRoads
+    .filter((r) => Array.isArray(r?.p) && r.p.length >= 2)
+    .map((r) => ({ ...r, w: Number(r.w) || 8.0, p: r.p.map((q) => [q[0], q[1]]) }));
+
+  const findNearestOther = (pt, selfIdx, items, skipIdx = -1) => {
+    let best = { d: Infinity, x: pt[0], z: pt[1], thr: 9.0, hitIdx: -1 };
+    for (let j = 0; j < items.length; j++) {
+      if (j === selfIdx || j === skipIdx) continue;
+      const pj = items[j].p;
+      const thr = Math.max(9.0, items[j].w * 0.72);
+      for (let i = 0; i < pj.length - 1; i++) {
+        const hit = closestOnSeg(pt[0], pt[1], pj[i][0], pj[i][1], pj[i + 1][0], pj[i + 1][1]);
+        if (hit.d < best.d) best = { d: hit.d, x: hit.x, z: hit.z, thr, hitIdx: j };
+      }
+    }
+    for (const s of inSegs) {
+      const hit = closestOnSeg(pt[0], pt[1], s[0], s[1], s[2], s[3]);
+      if (hit.d < best.d) best = { d: hit.d, x: hit.x, z: hit.z, thr: Math.max(11.0, s[4] + 5.5), hitIdx: -2 };
+    }
+    return best;
+  };
+
+  // Pass 1: 吸附延接近距微缝端点（<= 11.5m）+ 距沙盘边界 <= 28m 平齐延展 + 被截主干道延展至沙盘边缘
+  for (let idx = 0; idx < list.length; idx++) {
+    const r = list[idx];
+    const pts = r.p;
+    for (const isEnd of [false, true]) {
+      const ep = isEnd ? pts[pts.length - 1] : pts[0];
+      const prev = isEnd ? pts[pts.length - 2] : pts[1];
+      const dB = distToBorder(ep);
+      if (dB <= 1.2 || nearGate(ep, 18)) continue;
+      const hit = findNearestOther(ep, idx, list);
+      if (hit.d > 0.35 && hit.d <= Math.min(11.5, hit.thr)) {
+        if (isEnd) pts.push([hit.x, hit.z]);
+        else pts.unshift([hit.x, hit.z]);
+        continue;
+      }
+      const dx = ep[0] - prev[0], dz = ep[1] - prev[1];
+      const len = Math.hypot(dx, dz);
+      if (len > 0.8) {
+        const ux = dx / len, uz = dz / len;
+        if (dB <= 28 && hit.d > 4.5) {
+          const ext = rayToBorder(ep, ux, uz, 42);
+          if (ext && !segEntersCampusDeep(ep, ext, 6.0)) {
+            if (isEnd) pts.push(ext); else pts.unshift(ext);
+            continue;
+          }
+          if (dB <= 14) {
+            const proj = projectNearestBorder(ep);
+            if (proj) {
+              const pdx = proj[0] - ep[0], pdz = proj[1] - ep[1];
+              const pLen = Math.hypot(pdx, pdz) || 1;
+              if ((pdx * ux + pdz * uz) / pLen > 0.25 && !segEntersCampusDeep(ep, proj, 6.0)) {
+                if (isEnd) pts.push(proj); else pts.unshift(proj);
+                continue;
+              }
+            }
+          }
+        }
+        if (hit.d > hit.thr && r.w >= 7.0) {
+          const ext = rayToBorder(ep, ux, uz, 148);
+          if (ext && !segEntersCampusDeep(ep, ext, 6.0)) {
+            if (isEnd) pts.push(ext); else pts.unshift(ext);
+          }
+        }
+      }
+    }
+  }
+
+  // Pass 2: T 型出头短桩裁平 + 穿校侵入短桩裁回 + 图论 12 轮迭代剪叶（直至 0 悬空断头、0 出头短桩）
+  for (let iter = 0; iter < 12; iter++) {
+    let changed = false;
+    const next = [];
+    for (let idx = 0; idx < list.length; idx++) {
+      const r = list[idx];
+      let pts = r.p;
+
+      // 2a) 裁平校外路终端穿过另一条路后伸出的出头短桩（3m..35m）
+      for (const isEnd of [false, true]) {
+        if (pts.length < 2) break;
+        const ep = isEnd ? pts[pts.length - 1] : pts[0];
+        const prev = isEnd ? pts[pts.length - 2] : pts[1];
+        if (nearBorder(ep, 2.5) || nearGate(ep, 18)) continue;
+        let bestHit = null, bestTail = Infinity, bestCrossIdx = -1;
+        for (let j = 0; j < list.length; j++) {
+          if (j === idx) continue;
+          const pj = list[j].p;
+          for (let k = 0; k < pj.length - 1; k++) {
+            const h = segIntersectXZ(prev, ep, pj[k], pj[k + 1]);
+            if (h) {
+              const tail = Math.hypot(ep[0] - h[0], ep[1] - h[1]);
+              if (tail >= 2.5 && tail <= 35.0 && tail < bestTail) {
+                bestTail = tail; bestHit = [h[0], h[1]]; bestCrossIdx = j;
+              }
+            }
+          }
+        }
+        if (bestHit) {
+          const otherAtEp = findNearestOther(ep, idx, list, bestCrossIdx);
+          if (otherAtEp.d > 3.8) {
+            if (isEnd) pts[pts.length - 1] = bestHit;
+            else pts[0] = bestHit;
+            changed = true;
+          }
+        }
+      }
+
+      // 2b) 裁回无校内路对接却直插校内腹地（>5.0m）的校外路孤立端头
+      if (cPolys.length && pts.length >= 2) {
+        for (const isEnd of [false, true]) {
+          if (pts.length < 2) break;
+          const ep = isEnd ? pts[pts.length - 1] : pts[0];
+          const prev = isEnd ? pts[pts.length - 2] : pts[1];
+          if (nearGate(ep, 18) || nearestInRoadDist(ep) <= 6.5) continue;
+          if (campusInteriorDepth(ep[0], ep[1]) > 5.0) {
+            let cutPt = null;
+            for (const poly of cPolys) {
+              for (let k = 0; k < poly.length; k++) {
+                const h = segIntersectXZ(prev, ep, poly[k], poly[(k + 1) % poly.length]);
+                if (h) { cutPt = [h[0], h[1]]; break; }
+              }
+              if (cutPt) break;
+            }
+            if (cutPt) {
+              if (isEnd) pts[pts.length - 1] = cutPt;
+              else pts[0] = cutPt;
+              changed = true;
+            } else {
+              pts = isEnd ? pts.slice(0, -1) : pts.slice(1);
+              changed = true;
+            }
+          }
+        }
+      }
+
+      // 2c) 悬空死胡同逐顶点回退剪叶（严格收口至 <= 8.5m 真实连通，杜绝 9–12m 断缝）
+      const isConn = (ep) => {
+        if (nearBorder(ep, 2.5) || nearGate(ep, 18)) return true;
+        const hit = findNearestOther(ep, idx, list);
+        return hit.d <= Math.min(8.5, hit.thr);
+      };
+      while (pts.length >= 2 && !isConn(pts[0])) {
+        pts = pts.slice(1);
+        changed = true;
+      }
+      while (pts.length >= 2 && !isConn(pts[pts.length - 1])) {
+        pts = pts.slice(0, -1);
+        changed = true;
+      }
+      if (pts.length < 2) { changed = true; continue; }
+      let totalLen = 0;
+      for (let i = 0; i < pts.length - 1; i++) totalLen += Math.hypot(pts[i + 1][0] - pts[i][0], pts[i + 1][1] - pts[i][1]);
+      if (totalLen < 6.0) { changed = true; continue; }
+      // 剔除既未接沙盘外框也未接任何校外市政路、仅靠双端靠近校门勉强保留的孤立悬空短桩（<28m 断头黑舌）
+      if (totalLen < 28.0) {
+        const ep0 = pts[0], ep1 = pts[pts.length - 1];
+        const b0 = nearBorder(ep0, 2.5), b1 = nearBorder(ep1, 2.5);
+        if (!b0 && !b1) {
+          const h0 = findNearestOther(ep0, idx, list);
+          const h1 = findNearestOther(ep1, idx, list);
+          const hasOuter0 = h0.hitIdx >= 0 && h0.d <= Math.min(8.5, h0.thr);
+          const hasOuter1 = h1.hitIdx >= 0 && h1.d <= Math.min(8.5, h1.thr);
+          if (!hasOuter0 && !hasOuter1) { changed = true; continue; }
+        }
+      }
+      next.push({ ...r, p: pts });
+    }
+    list = next;
+    if (!changed) break;
+  }
+
+  // Pass 3: 终轮边界平齐（收口残余 2.5..22m 距边悬空端头）
+  for (let idx = 0; idx < list.length; idx++) {
+    const r = list[idx];
+    const pts = r.p;
+    for (const isEnd of [false, true]) {
+      const ep = isEnd ? pts[pts.length - 1] : pts[0];
+      const prev = isEnd ? pts[pts.length - 2] : pts[1];
+      const dB = distToBorder(ep);
+      if (dB <= 1.2 || dB > 22.0 || nearGate(ep, 18)) continue;
+      const hit = findNearestOther(ep, idx, list);
+      if (hit.d <= 5.5) continue;
+      const dx = ep[0] - prev[0], dz = ep[1] - prev[1];
+      const len = Math.hypot(dx, dz);
+      if (len > 0.5) {
+        const ext = rayToBorder(ep, dx / len, dz / len, 36);
+        if (ext && !segEntersCampusDeep(ep, ext, 6.0)) {
+          if (isEnd) pts.push(ext); else pts.unshift(ext);
+          continue;
+        }
+        const proj = projectNearestBorder(ep);
+        if (proj && !segEntersCampusDeep(ep, proj, 6.0)) {
+          if (isEnd) pts.push(proj); else pts.unshift(proj);
+        }
+      }
+    }
+  }
+  return list;
+}
+
+function ptInPolyWithHolesXZ(x, z, outer, holes) {
+  if (!ptInPolyXZ(x, z, outer)) return false;
+  if (Array.isArray(holes)) {
+    for (let i = 0; i < holes.length; i++) {
+      if (ptInPolyXZ(x, z, holes[i])) return false;
+    }
+  }
+  return true;
+}
+
+function distPtPolyEdgesXZ(px, pz, poly) {
+  let bestSq = Infinity;
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length];
+    const d2 = distSqPtSeg(px, pz, a[0], a[1], b[0], b[1]);
+    if (d2 < bestSq) bestSq = d2;
+  }
+  return Math.sqrt(bestSq);
+}
+
+/**
+ * 过滤被校外主干道/市政路或校内运动场穿过的校外灰模异常块（如地铁站/高架/地库/错位 OSM 大块覆盖车行道或跑道），彻底杜绝校外灰模穿模
+ */
+export function filterOutsideBuildingsAgainstRoads(rawBldgs, outRoads, sportsAreas = []) {
+  if (!Array.isArray(rawBldgs) || !rawBldgs.length) {
+    return rawBldgs || [];
+  }
+  const segs = [];
+  for (const r of (outRoads || [])) {
+    const pts = r?.p;
+    if (!Array.isArray(pts) || pts.length < 2 || (Number(r.w) || 8.0) < 4.2) continue;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], b = pts[i + 1];
+      segs.push({
+        ax: a[0], az: a[1], bx: b[0], bz: b[1],
+        minX: Math.min(a[0], b[0]), maxX: Math.max(a[0], b[0]),
+        minZ: Math.min(a[1], b[1]), maxZ: Math.max(a[1], b[1]),
+        len: Math.hypot(b[0] - a[0], b[1] - a[1]),
+      });
+    }
+  }
+  const spList = [];
+  for (const sp of (sportsAreas || [])) {
+    if (!sp) continue;
+    if (Array.isArray(sp.polyPts) && sp.polyPts.length >= 3) {
+      spList.push({ pts: sp.polyPts, bb: polyBBox(sp.polyPts) });
+    } else if (Number.isFinite(sp.cx) && Number.isFinite(sp.cz)) {
+      const w = Number(sp.outerW || sp.padW || sp.w) || 90;
+      const d = Number(sp.outerD || sp.padD || sp.d) || 160;
+      const rot = Number(sp.rotY) || 0;
+      const ux = Math.cos(rot), uz = -Math.sin(rot);
+      const nx = -uz, nz = ux;
+      const hx = w * 0.5, hz = d * 0.5;
+      const pts = [
+        [sp.cx - ux * hx - nx * hz, sp.cz - uz * hx - nz * hz],
+        [sp.cx + ux * hx - nx * hz, sp.cz + uz * hx - nz * hz],
+        [sp.cx + ux * hx + nx * hz, sp.cz + uz * hx + nz * hz],
+        [sp.cx - ux * hx + nx * hz, sp.cz - uz * hx + nz * hz],
+      ];
+      spList.push({ pts, bb: polyBBox(pts) });
+    }
+  }
+  const kept = [];
+  for (const b of rawBldgs) {
+    if (!Array.isArray(b?.p) || b.p.length < 3) continue;
+    const bb = polyBBox(b.p);
+    let blockedRoad = false;
+    for (let si = 0; si < segs.length; si++) {
+      const s = segs[si];
+      if (s.maxX < bb.minX || s.minX > bb.maxX || s.maxZ < bb.minZ || s.minZ > bb.maxZ) continue;
+      const steps = Math.max(3, Math.ceil(s.len / 3.5));
+      for (let k = 1; k < steps; k++) {
+        const t = k / steps;
+        const x = s.ax + (s.bx - s.ax) * t;
+        const z = s.az + (s.bz - s.az) * t;
+        if (x < bb.minX || x > bb.maxX || z < bb.minZ || z > bb.maxZ) continue;
+        if (ptInPolyWithHolesXZ(x, z, b.p, b.o) && distPtPolyEdgesXZ(x, z, b.p) > 1.35) {
+          blockedRoad = true;
+          break;
+        }
+      }
+      if (blockedRoad) break;
+    }
+    if (!blockedRoad && spList.length) {
+      for (let si = 0; si < spList.length; si++) {
+        const sp = spList[si];
+        if (sp.bb.maxX < bb.minX || sp.bb.minX > bb.maxX || sp.bb.maxZ < bb.minZ || sp.bb.minZ > bb.maxZ) continue;
+        const cxB = (bb.minX + bb.maxX) * 0.5, czB = (bb.minZ + bb.maxZ) * 0.5;
+        if (ptInPolyXZ(cxB, czB, sp.pts) || b.p.some((q) => ptInPolyXZ(q[0], q[1], sp.pts))) {
+          blockedRoad = true;
+          break;
+        }
+      }
+    }
+    if (!blockedRoad) kept.push(b);
+  }
+  return kept;
+}
+
+function clipPolyHalfPlaneXZ(poly, nx, nz, threshold, keepAbove) {
+  if (!Array.isArray(poly) || poly.length < 3) return [];
+  const out = [];
+  const val = (p) => p[0] * nx + p[1] * nz - threshold;
+  const inside = (v) => (keepAbove ? v >= 0 : v <= 0);
+  for (let i = 0; i < poly.length; i++) {
+    const a = poly[i], b = poly[(i + 1) % poly.length];
+    const va = val(a), vb = val(b);
+    const inA = inside(va), inB = inside(vb);
+    if (inA && inB) {
+      out.push(b);
+    } else if (inA && !inB) {
+      const t = va / (va - vb + 1e-12);
+      out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+    } else if (!inA && inB) {
+      const t = va / (va - vb + 1e-12);
+      out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+      out.push(b);
+    }
+  }
+  return cleanPolyPts(out, 0.25);
+}
+
+/**
+ * 清理旧版稀疏 OSM 校内手工占位白模（spec_extra）压盖真实校内车行道的穿模：
+ *   仅对非真实 OSM 轮廓（osmId 非 way/ 或 relation/）且被车行道中线深穿（>1.2m）的建筑，
+ *   沿道路法向双侧半平面剖分退让（留出 路半宽 + 1.35m 净空），保留两侧规整分块（面积 >= 100m²、短边 >= 7.5m），
+ *   既不删空建筑也不压占任何车行道！
+ */
+export function cleanSpecExtraBuildingsAgainstRoads(rawBldgs, roads) {
+  if (!Array.isArray(rawBldgs) || !rawBldgs.length || !Array.isArray(roads) || !roads.length) {
+    return rawBldgs || [];
+  }
+  const rSegs = [];
+  for (const r of roads) {
+    const pts = r?.pts || r?.p;
+    if (!Array.isArray(pts) || pts.length < 2) continue;
+    const hw = Math.max(2.6, (Number(r.width || r.w) || 6.5) * 0.5) + 2.4;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], b = pts[i + 1];
+      const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (len < 0.8) continue;
+      rSegs.push({
+        ax: a[0], az: a[1], bx: b[0], bz: b[1], len, hw,
+        ux: (b[0] - a[0]) / len, uz: (b[1] - a[1]) / len,
+        minX: Math.min(a[0], b[0]) - hw, maxX: Math.max(a[0], b[0]) + hw,
+        minZ: Math.min(a[1], b[1]) - hw, maxZ: Math.max(a[1], b[1]) + hw,
+      });
+    }
+  }
+  const findHitRoadSeg = (poly, bb) => {
+    for (let i = 0; i < rSegs.length; i++) {
+      const s = rSegs[i];
+      if (s.maxX < bb.minX || s.minX > bb.maxX || s.maxZ < bb.minZ || s.minZ > bb.maxZ) continue;
+      const steps = Math.max(3, Math.ceil(s.len / 2.5));
+      for (let k = 1; k < steps; k++) {
+        const t = k / steps;
+        const x = s.ax + (s.bx - s.ax) * t, z = s.az + (s.bz - s.az) * t;
+        if (x < bb.minX || x > bb.maxX || z < bb.minZ || z > bb.maxZ) continue;
+        if (ptInPolyXZ(x, z, poly) && distPtPolyEdgesXZ(x, z, poly) > 1.1) return s;
+      }
+    }
+    return null;
+  };
+  const out = [];
+  for (const b of rawBldgs) {
+    if (!b || !Array.isArray(b.polyPts) || b.polyPts.length < 3) { out.push(b); continue; }
+    const oid = String(b.osmId || '');
+    const isRealOsm = oid.startsWith('way/') || oid.startsWith('relation/');
+    if (isRealOsm || b.isGate || /门|拱|牌坊|门楼|连廊|天桥/.test(b.name || '')) {
+      out.push(b);
+      continue;
+    }
+    const bb0 = polyBBox(b.polyPts);
+    if (!findHitRoadSeg(b.polyPts, bb0)) {
+      out.push(b);
+      continue;
+    }
+    let pieces = [b.polyPts];
+    for (let pass = 0; pass < 8; pass++) {
+      const nextPieces = [];
+      let anySplit = false;
+      for (const poly of pieces) {
+        const bb = polyBBox(poly);
+        const s = findHitRoadSeg(poly, bb);
+        if (!s) { nextPieces.push(poly); continue; }
+        anySplit = true;
+        const nx = -s.uz, nz = s.ux;
+        const d0 = s.ax * nx + s.az * nz;
+        const pL = clipPolyHalfPlaneXZ(poly, nx, nz, d0 + s.hw, true);
+        const pR = clipPolyHalfPlaneXZ(poly, nx, nz, d0 - s.hw, false);
+        for (const cand of [pL, pR]) {
+          if (cand.length < 3) continue;
+          const area = Math.abs(signedAreaXZ(cand));
+          const cbb = polyBBox(cand);
+          if (area >= 100 && Math.min(cbb.maxX - cbb.minX, cbb.maxZ - cbb.minZ) >= 7.5) {
+            nextPieces.push(cand);
+          }
+        }
+      }
+      pieces = nextPieces;
+      if (!anySplit || !pieces.length) break;
+    }
+    for (let pi = 0; pi < pieces.length; pi++) {
+      const poly = ensurePositiveAreaXZ(pieces[pi]);
+      const pbb = polyBBox(poly);
+      out.push({
+        ...b,
+        id: pieces.length === 1 ? b.id : `${b.id}_c${pi}`,
+        origId: b.id,
+        polyPts: poly,
+        holes: null,
+        minX: pbb.minX, maxX: pbb.maxX, minZ: pbb.minZ, maxZ: pbb.maxZ,
+        area: +Math.abs(signedAreaXZ(poly)).toFixed(1),
+      });
+    }
+  }
+  return out;
 }
 
 function splitWallAndRoof(geo, wallB, roofB) {
@@ -430,9 +967,10 @@ function buildSpatialSegIndex(polylines, getHalfW, cellSize = 25) {
     nearAny(x, z, extraPad = 0, ignorePIdx = -1) {
       const arr = cells.get(`${Math.floor(x / cellSize)},${Math.floor(z / cellSize)}`);
       if (!arr) return false;
+      const isSet = ignorePIdx instanceof Set;
       for (let i = 0; i < arr.length; i++) {
         const s = arr[i];
-        if (s.pIdx === ignorePIdx) continue;
+        if (isSet ? ignorePIdx.has(s.pIdx) : (s.pIdx === ignorePIdx)) continue;
         const r = s.hw + extraPad;
         if (distSqPtSeg(x, z, s.x0, s.z0, s.x1, s.z1) < r * r) return true;
       }
@@ -708,6 +1246,13 @@ export function buildCampusBaseWorld({
   outerBase.userData.noBuildingFade = true;
   outGroup.add(outerBase);
 
+  // Phase B 全站第一遍完整外围兜底：若该校尚未配置专属 perimeterSpec，自动按真实经纬度与道路/水系几何合成区域化围墙/次级门/人行道/街景！
+  const effectivePerimeterSpec = perimeterSpec || (
+    options.noAutoPerimeter !== true
+      ? synthesizePass1PerimeterSpec({ plan, outsideContext, config })
+      : null
+  );
+
   let outBldgCount = 0;
   if (outsideContext) {
     // 校外紧邻水系（仅作地理辨识，零校外绿地）
@@ -721,17 +1266,46 @@ export function buildCampusBaseWorld({
       isWater: true, receiveShadow: false, noBuildingFade: true,
     });
 
-    // 校外紧邻城市道路（严格裁切于 MAP_BOUNDS）
+    // 校外紧邻城市道路（若开启真实街景，先净化悬空短桩、距边断头、T型出头路与穿校短桩并全网统一深灰沥青+圆角节点！）
+    const useStreetscapeRoads = !!(effectivePerimeterSpec && effectivePerimeterSpec.streetscape !== false);
+    const allGatesForRoadClean = [
+      ...(plan.gates || []),
+      ...((effectivePerimeterSpec && Array.isArray(effectivePerimeterSpec.secondaryGates)) ? effectivePerimeterSpec.secondaryGates : []),
+    ];
+    const cleanedOutRoads = useStreetscapeRoads
+      ? cleanOutsideRoadsForStreetscape(outsideContext.roads || [], MAP_BOUNDS, plan.roads || [], allGatesForRoadClean, campusPolys)
+      : (outsideContext.roads || []);
+    outsideContext._cleanedRoads = cleanedOutRoads;
     const orGeos = [];
-    appendSimpleRibbons(orGeos, outsideContext.roads || [], (r) => r.w || 9.0, Y_OUT_ROAD, 6);
-    addMergedLayer(outGroup, `${prefix}_OutsideRoads`, orGeos, mats.outsideRoad, {
-      receiveShadow: false, noBuildingFade: true,
+    appendSimpleRibbons(orGeos, cleanedOutRoads, (r) => r.w || 9.0, Y_OUT_ROAD, useStreetscapeRoads ? 10 : 6, MAP_BOUNDS);
+    addMergedLayer(outGroup, `${prefix}_OutsideRoads`, orGeos, useStreetscapeRoads ? CAMPUS_ASPHALT_MAT : mats.outsideRoad, {
+      receiveShadow: useStreetscapeRoads, noBuildingFade: true,
     });
 
-    // 校外极简灰模建筑（castShadow=false，近/远 2 档，法线拆墙/顶，剔除底面）
+    // 校外极简灰模建筑（自动剔除覆盖在市政车行道或校内运动场跑道上的异常大块，castShadow=false，法线拆墙/顶，剔除底面）
+    const baseKeptOutBuildings = filterOutsideBuildingsAgainstRoads(
+      outsideContext.buildings || [],
+      cleanedOutRoads,
+      [...(plan.sportsFields || []), ...(plan.stadiumSpecs || [])],
+    );
+    // Phase A 360° 校外 OSM 空白街区闭环补全（严避水体/海洋/道路/校界/飞地/既有外楼，0 新增 DrawCall）
+    const synthOuterBlocks = effectivePerimeterSpec?.skipOuterVoidClosure === true
+      ? []
+      : synthesizeMissingOuterBlocks({
+          plan,
+          outsideContext,
+          mapBounds: MAP_BOUNDS,
+          cleanedOutRoads,
+          keptOutBuildings: baseKeptOutBuildings,
+          campusPolys,
+        });
+    const keptOutBuildings = synthOuterBlocks.length
+      ? [...baseKeptOutBuildings, ...synthOuterBlocks]
+      : baseKeptOutBuildings;
+    outsideContext._keptBuildings = keptOutBuildings;
     const nearW = { pos: [], norm: [], uv: [] }, nearR = { pos: [], norm: [], uv: [] };
     const farW = { pos: [], norm: [], uv: [] }, farR = { pos: [], norm: [], uv: [] };
-    for (const b of (outsideContext.buildings || [])) {
+    for (const b of keptOutBuildings) {
       if (!Array.isArray(b.p) || b.p.length < 3) continue;
       const h = Math.max(4.0, Math.min(120, Number(b.h) || 16.0));
       const g = buildFlatPolySlabGeo(b.p, b.o || null, Y_OUTSIDE + h, Y_OUTSIDE);
@@ -794,12 +1368,35 @@ export function buildCampusBaseWorld({
     }
     return pts;
   };
-  const smoothRoads = (plan.roads || [])
+  const rawSmoothRoads = (plan.roads || [])
     .filter((r) => Array.isArray(r.pts) && r.pts.length >= 2)
     .map((r) => ({ ...r, pts: smoothRoadPts(r.pts) }));
   const smoothPaths = (plan.paths || [])
     .filter((p) => Array.isArray(p.pts) && p.pts.length >= 2)
     .map((p) => ({ ...p, pts: simplifyPolylineDP(p.pts, 0.35) }));
+  const preExcludedIds = new Set(plan.whiteboxExcludeIds || []);
+  const preWalkthroughGateIds = new Set(plan.walkthroughGateIds || []);
+  // 自动清理旧版稀疏 OSM 手工占位白模（spec_extra）压盖真实校内车行道的穿模
+  const rawCleanBuildings = cleanSpecExtraBuildingsAgainstRoads(plan.buildings || [], rawSmoothRoads);
+  // 全局几何防重合自愈：车行道避让实心建筑 → 运动场/球场尺寸归一化与防穿楼/防互叠 → 清除误穿田径场的伪跑道道路
+  const roadBldgClean = sanitizeCampusRoadsAgainstBuildings(rawSmoothRoads, rawCleanBuildings, {
+    walkthroughGateIds: preWalkthroughGateIds,
+    excludedIds: preExcludedIds,
+  });
+  const sportsSanitized = sanitizeCampusSportsLayout(plan, rawCleanBuildings, roadBldgClean.roads, {
+    excludedIds: preExcludedIds,
+  });
+  const roadStadiumClean = sanitizeCampusRoadsAgainstStadiums(roadBldgClean.roads, sportsSanitized.stadiumSpecs);
+  const smoothRoads = roadStadiumClean.roads;
+  // 全校道路走廊净空索引（供步径 0.00mm 齐口防伸入车道、L1 建筑/门廊自动退让与街具净空校验统一复用）
+  const roadClearance = createRoadClearanceIndex(smoothRoads);
+  const suppressedStadiumBldgIds = sportsSanitized.suppressedStadiumBldgIds;
+  const cleanPlanBuildings = suppressedStadiumBldgIds.size > 0
+    ? rawCleanBuildings.filter((b) => !suppressedStadiumBldgIds.has(b.id) && !(b.origId && suppressedStadiumBldgIds.has(b.origId)))
+    : rawCleanBuildings;
+  const sanitizedStadiumSpecs = sportsSanitized.stadiumSpecs;
+  const sanitizedCourtSpecs = sportsSanitized.courtSpecs;
+  const sanitizedRawSportsFields = sportsSanitized.rawSportsFields;
 
   // 围墙自动开口（所有校门 + 所有穿过/抵近红线的校内外车行道/步径/河道，斜交按 1/sinθ 扩宽防穿墙）
   const wallOpenings = (plan.gates || []).map((g) => ({
@@ -846,29 +1443,71 @@ export function buildCampusBaseWorld({
     collectCrossings(poly, smoothPaths, (p) => (p.halfW || 1.3) + 0.6);
     collectCrossings(poly, plan.waterways || [], (w) => (w.width || 6.0) * 0.5 + 0.8);
   }
-  if (perimeterSpec && Array.isArray(perimeterSpec.secondaryGates)) {
-    for (const sg of perimeterSpec.secondaryGates) {
+  if (effectivePerimeterSpec && Array.isArray(effectivePerimeterSpec.secondaryGates)) {
+    for (const sg of effectivePerimeterSpec.secondaryGates) {
       if (!sg || !Number.isFinite(sg.x) || !Number.isFinite(sg.z)) continue;
+      const hasSide = sg.hasSidePortals !== false;
+      const hasGuard = sg.guardhouse !== false;
+      const sidePad = hasSide ? (hasGuard ? 8.4 : 5.6) : (hasGuard ? 4.4 : 1.6);
       wallOpenings.push({
         x: sg.x,
         z: sg.z,
-        halfGap: Math.max(11.0, (Number(sg.clearHalfW) || 6.5) + (Number(sg.pierW) || 1.6) + (sg.hasSidePortals !== false ? 4.8 : 1.5)),
+        halfGap: Math.max(11.0, (Number(sg.clearHalfW) || 6.5) + (Number(sg.pierW) || 1.6) + sidePad),
         distTol: 16.0,
       });
     }
   }
-  if (perimeterSpec) {
-    buildCampusPerimeterKit({
+  let perimResult = null;
+  if (effectivePerimeterSpec) {
+    const allOpenings = Array.isArray(effectivePerimeterSpec.extraOpenings) && effectivePerimeterSpec.extraOpenings.length
+      ? [...wallOpenings, ...effectivePerimeterSpec.extraOpenings]
+      : wallOpenings;
+    const allSportsAreas = [...sanitizedRawSportsFields, ...sanitizedStadiumSpecs];
+    perimResult = buildCampusPerimeterKit({
       parent: envGroup,
       prefix,
       boundaryPts: plan.campusBoundary,
       enclaves: plan.campusEnclaves || [],
-      wallOpenings,
+      wallOpenings: allOpenings,
       yGround: Y_GROUND,
       yEnclave: Y_ENCLAVE,
-      perimeterSpec,
+      perimeterSpec: effectivePerimeterSpec,
+      collisionContext: {
+        campusBuildings: cleanPlanBuildings,
+        outsideBuildings: outsideContext?._keptBuildings || outsideContext?.buildings || [],
+        planRoads: smoothRoads,
+        outRoads: outsideContext?._cleanedRoads || outsideContext?.roads || [],
+        sportsAreas: allSportsAreas,
+        waters: [...(plan.waterBodies || []), ...(outsideContext?.waters || [])],
+        waterways: [...(plan.waterways || []), ...(outsideContext?.waterways || [])],
+      },
       addCollider,
     });
+    if (effectivePerimeterSpec.streetscape !== false) {
+      const allGatesForStreet = [
+        ...(plan.gates || []),
+        ...((Array.isArray(effectivePerimeterSpec.secondaryGates)) ? effectivePerimeterSpec.secondaryGates : []),
+      ];
+      buildCampusStreetscapeKit({
+        parent: envGroup,
+        prefix,
+        boundaryPts: plan.campusBoundary,
+        enclaves: plan.campusEnclaves || [],
+        gates: allGatesForStreet,
+        planRoads: smoothRoads,
+        planWaterBodies: plan.waterBodies || [],
+        planWaterways: plan.waterways || [],
+        campusBuildings: cleanPlanBuildings,
+        sportsAreas: allSportsAreas,
+        arcadeEdgeIdxs: perimResult?.arcadeEdgeIdxs || null,
+        wallOpenings: allOpenings,
+        outsideContext,
+        mapBounds: MAP_BOUNDS,
+        streetscapeSpec: typeof effectivePerimeterSpec.streetscape === 'object' ? effectivePerimeterSpec.streetscape : null,
+        season: options.season || 'spring',
+        addCollider,
+      });
+    }
   } else {
     const wallGeos = [];
     if (Array.isArray(plan.campusBoundary) && plan.campusBoundary.length >= 3) {
@@ -956,6 +1595,24 @@ export function buildCampusBaseWorld({
   // ========================
   const lawnItemsRaw = Array.isArray(blockLawns?.lawns) ? blockLawns.lawns : (Array.isArray(blockLawns) ? blockLawns : []);
   let lawnSnapStats = null;
+  let lawnSanitizeStats = null;
+  let finalRegularizedLawns = lawnItemsRaw;
+  const resolvedLawnPolys = [];
+  const isOnCampusLawn = (x, z) => {
+    for (let i = 0; i < resolvedLawnPolys.length; i++) {
+      const lw = resolvedLawnPolys[i];
+      if (x < lw.bb.minX || x > lw.bb.maxX || z < lw.bb.minZ || z > lw.bb.maxZ) continue;
+      if (!ptInPolyXZ(x, z, lw.pts)) continue;
+      let inHole = false;
+      if (lw.holes) {
+        for (let h = 0; h < lw.holes.length; h++) {
+          if (ptInPolyXZ(x, z, lw.holes[h])) { inHole = true; break; }
+        }
+      }
+      if (!inHole) return true;
+    }
+    return false;
+  };
   const emitLawnsFromRoadBoundaries = (boundaryEdges = []) => {
     const lawnGeos = [];
     const lawnCurbGeos = [];
@@ -1065,19 +1722,38 @@ export function buildCampusBaseWorld({
       flushMedian();
     }
 
-    // C2) Block-Lawn v6.0：用真实建成人行道背缘 + 建筑散水外沿（1.50m 散水 + 0.24m 道牙 = 1.74m）对全部街坊草坪做 0.00m 平行偏移吸附！
+    // C2) Block-Lawn v6.5：先执行 CAD 尺规自愈（补齐树荫/楼影凹口、掐断细长残尾、去 1m 像素锯齿、清理浮空残碎绿块），
+    //     再用真实建成人行道背缘 + 建筑散水外沿（1.74m）执行 0.00m 平行偏移吸附！
     let finalLawnItems = lawnItemsRaw;
-    if (lawnItemsRaw.length > 0 && boundaryEdges.length > 0) {
-      const snappedRes = snapLawnsToParallelConstraints(lawnItemsRaw, boundaryEdges, {
-        buildings: plan.buildings || [],
+    if (lawnItemsRaw.length > 0) {
+      const regRes = sanitizeAndRegularizeCampusLawns(lawnItemsRaw, {
+        buildings: cleanPlanBuildings,
+        roads: smoothRoads,
+        paths: smoothPaths,
+        stadiumSpecs: sanitizedStadiumSpecs,
+        courtSpecs: sanitizedCourtSpecs,
+        rawSportsFields: sanitizedRawSportsFields,
+        waterBodies: waterRecords,
+        waterways: inWaterways,
+        campusPolys,
+        boundaryEdges,
+        dominantAxisRad: plan.meta?.dominantAxisRad || 0,
+      });
+      finalLawnItems = regRes.lawns;
+      lawnSanitizeStats = regRes.stats;
+    }
+    if (finalLawnItems.length > 0 && boundaryEdges.length > 0) {
+      const snappedRes = snapLawnsToParallelConstraints(finalLawnItems, boundaryEdges, {
+        buildings: cleanPlanBuildings,
         apronPad: 1.74,
-        maxRoadDist: 3.4,
-        maxApronDist: 2.5,
-        minAlignCos: 0.86,
+        maxRoadDist: 3.6,
+        maxApronDist: 2.6,
+        minAlignCos: 0.85,
       });
       finalLawnItems = snappedRes.lawns;
       lawnSnapStats = snappedRes.stats;
     }
+    finalRegularizedLawns = finalLawnItems;
 
     if (finalLawnItems.length > 0) {
       for (const item of finalLawnItems) {
@@ -1101,7 +1777,10 @@ export function buildCampusBaseWorld({
           if (minDim < 5.2 || comp < 0.25) continue;
         }
         const g = buildFlatPolySlabGeo(outerPts, holePolys, Y_LAWN, null);
-        if (g) lawnGeos.push(g);
+        if (g) {
+          lawnGeos.push(g);
+          resolvedLawnPolys.push({ pts: outerPts, holes: holePolys, bb: polyBBox(outerPts) });
+        }
         const curb = buildMeteredGraniteCurbGeo(outerPts, {
           closed: true, offL: 0.0, offR: 0.24, yBot: Y_GROUND, yTop: Y_LAWN_CURB, stoneLenM: 1.0,
         });
@@ -1121,7 +1800,10 @@ export function buildCampusBaseWorld({
         const pts = ensurePositiveAreaXZ(smoothClosedPoly(lw.outerPts || [], 0.18, 3.2));
         if (pts.length < 3) continue;
         const g = buildFlatPolySlabGeo(pts, null, Y_LAWN, null);
-        if (g) lawnGeos.push(g);
+        if (g) {
+          lawnGeos.push(g);
+          resolvedLawnPolys.push({ pts, holes: null, bb: polyBBox(pts) });
+        }
         const curb = buildMeteredGraniteCurbGeo(pts, {
           closed: true, offL: 0.0, offR: 0.24, yBot: Y_GROUND, yTop: Y_LAWN_CURB, stoneLenM: 1.0,
         });
@@ -1171,8 +1853,8 @@ export function buildCampusBaseWorld({
     }
   } catch {}
   const apronGeos = [];
-  for (const b of (plan.buildings || [])) {
-    if (excludedIds.has(b.id) || !Array.isArray(b.polyPts) || b.polyPts.length < 3) continue;
+  for (const b of cleanPlanBuildings) {
+    if (excludedIds.has(b.id) || (b.origId && excludedIds.has(b.origId)) || !Array.isArray(b.polyPts) || b.polyPts.length < 3) continue;
     const pts = ensurePositiveAreaXZ(cleanPolyPts(b.polyPts, 0.25));
     if (pts.length < 3) continue;
     const band = buildClosedMiterBandGeo(pts, -1.50, 0.05, Y_GROUND, Y_APRON);
@@ -1181,9 +1863,11 @@ export function buildCampusBaseWorld({
   addMergedLayer(envGroup, `${prefix}_BuildingAprons`, apronGeos, mats.apronConcrete, { noBuildingFade: true });
 
   // ========================
-  // E. 校内水系（campus-water-shader 实时倒影 + 阶梯石砌驳岸）
+  // E. 校内水系（campus-water-shader 实时倒影 + 阶梯石砌驳岸 + 绿园同源岸际水草与湖面鸭群）
   // ========================
   let waterCtrl = null;
+  let waterfowlCtrl = null;
+  let aquaticFloraCount = 0;
   const ownedDepthTexs = [];
   const inWaterways = (plan.waterways || []).filter((w) => Array.isArray(w.pts) && w.pts.length >= 2);
   if (waterRecords.length > 0 || inWaterways.length > 0) {
@@ -1191,22 +1875,50 @@ export function buildCampusBaseWorld({
     const waterGeos = [];
     const waterBedGeos = [];
     const islandGeos = [];
-    const bankGeos = [];
+    const bankSlopeGeos = [];
+    // 丝滑无描边 C2 自然绿草生态水岸斜坡剖面（完全替代生硬灰白双线描边驳岸，且顶高 0.134m 严格低于步径/车行道/人行道/桥梁！）
+    const LAKE_SLOPE_PROFILE = [
+      [ 2.60, Y_GROUND + 0.008],
+      [ 1.85, Y_GROUND + 0.082],
+      [ 1.00, 0.134],
+      [ 0.42, 0.118],
+      [ 0.00, Y_WATER],
+      [-0.65, Y_WATER_BED + 0.003],
+    ];
+    const ISLAND_SLOPE_PROFILE = [
+      [-0.45, Y_ISLAND],
+      [-0.18, Y_ISLAND - 0.014],
+      [ 0.00, Y_WATER],
+      [ 0.58, Y_WATER_BED + 0.003],
+    ];
+    const CANAL_SLOPE_PROFILE = [
+      [ 1.95, Y_GROUND + 0.008],
+      [ 1.25, Y_GROUND + 0.082],
+      [ 0.65, 0.132],
+      [ 0.00, Y_WATER],
+      [-0.48, Y_WATER_BED + 0.003],
+    ];
     let wMinX = Infinity, wMaxX = -Infinity, wMinZ = Infinity, wMaxZ = -Infinity;
     for (const wb of waterRecords) {
       const wg = buildFlatPolySlabGeo(wb.shore, wb.islands.length ? wb.islands : null, Y_WATER, null);
       if (wg) waterGeos.push(wg);
       const bg = buildFlatPolySlabGeo(wb.shore, wb.islands.length ? wb.islands : null, Y_WATER_BED, null);
       if (bg) waterBedGeos.push(bg);
-      const lower = buildClosedMiterBandGeo(wb.shore, -0.30, 0.42, Y_GROUND - 0.1, Y_WATER + 0.02);
-      if (lower) bankGeos.push(paintGeoColor(lower, 0x7e888d));
-      const cap = buildClosedMiterBandGeo(wb.shore, -0.04, 0.42, Y_WATER + 0.02, Y_BANK_TOP);
-      if (cap) bankGeos.push(paintGeoColor(cap, 0xd8d3c8));
+      const slopeBank = buildClosedSlopedBankGeo(wb.shore, LAKE_SLOPE_PROFILE, {
+        clampOuter: (px, pz, nx, nz) => {
+          // 若邻近另一水体或临近校界红线，平滑收窄外坡裙防互相穿插
+          if (isInWaterBody(px + nx * 2.4, pz + nz * 2.4, 0) || !isInsideAnyCampus(px + nx * 2.4, pz + nz * 2.4)) {
+            return 0.42;
+          }
+          return 1.0;
+        },
+      });
+      if (slopeBank) bankSlopeGeos.push(slopeBank);
       for (const isl of wb.islands) {
-        const ig = buildFlatPolySlabGeo(isl, null, Y_ISLAND, Y_WATER);
+        const ig = buildFlatPolySlabGeo(isl, null, Y_ISLAND, Y_WATER_BED);
         if (ig) islandGeos.push(ig);
-        const ib = buildClosedMiterBandGeo(isl, -0.32, 0.10, Y_GROUND - 0.1, Y_BANK_TOP);
-        if (ib) bankGeos.push(paintGeoColor(ib, 0xcac5ba));
+        const islSlope = buildClosedSlopedBankGeo(isl, ISLAND_SLOPE_PROFILE);
+        if (islSlope) bankSlopeGeos.push(islSlope);
       }
       if (wb.bbox.minX < wMinX) wMinX = wb.bbox.minX;
       if (wb.bbox.maxX > wMaxX) wMaxX = wb.bbox.maxX;
@@ -1224,10 +1936,8 @@ export function buildCampusBaseWorld({
         }
         if (hw >= 1.8) {
           for (const side of [-1, 1]) {
-            const lOff = side > 0 ? hw : -(hw + 0.38);
-            const rOff = side > 0 ? hw + 0.38 : -hw;
-            const bg = buildOpenMiterBandGeo(ww.pts, lOff, rOff, Y_GROUND - 0.1, Y_BANK_TOP);
-            if (bg) bankGeos.push(paintGeoColor(bg, 0xc8c3b8));
+            const sg = buildOpenSlopedBankGeo(ww.pts, hw, side, CANAL_SLOPE_PROFILE);
+            if (sg) bankSlopeGeos.push(sg);
           }
         }
       }
@@ -1236,8 +1946,8 @@ export function buildCampusBaseWorld({
       receiveShadow: true, noBuildingFade: true,
     });
     addMergedLayer(envGroup, `${prefix}_PondIslands`, islandGeos, mats.islandLawn, { noBuildingFade: true });
-    addMergedLayer(envGroup, `${prefix}_WaterBankRevetment`, bankGeos, mats.waterBankVertex, {
-      keepColor: true, noBuildingFade: true,
+    addMergedLayer(envGroup, `${prefix}_WaterBankGrassSlope`, bankSlopeGeos, mats.lawn, {
+      receiveShadow: true, noBuildingFade: true,
     });
     const waterMerged = mergeStaticGeometries(waterGeos);
     if (waterMerged && Number.isFinite(wMinX)) {
@@ -1254,12 +1964,12 @@ export function buildCampusBaseWorld({
         w: Math.max(10, (wMaxX - wMinX) + pad * 2),
         d: Math.max(10, (wMaxZ - wMinZ) + pad * 2),
       };
-      const depthTex = buildMultiWaterDepthTex(`${MAP_ID}_water_depth_v1`, bounds, {
+      const depthTex = buildMultiWaterDepthTex(`${MAP_ID}_water_depth_v2`, bounds, {
         waterRecords,
         waterways: inWaterways,
         bridges: [...autoBridges, ...pathBridges],
         texSize: 1024,
-        foamScale: 0.24,
+        foamScale: 0.18,
       });
       if (depthTex) ownedDepthTexs.push(depthTex);
       waterCtrl.registerWaterBody({
@@ -1274,13 +1984,46 @@ export function buildCampusBaseWorld({
         depthTex,
         mode: 1.0,
       });
+
+      // E2) 全站统一标准岸际水草/香蒲芦苇/浅湾荷花 + 湖面游弋水彩鸭群（100% 复用绿园模板，零手拼、极低 DrawCall）
+      if (plan.skipAutoAquatic !== true) {
+        const allWaterBridges = [...autoBridges, ...pathBridges];
+        const aquaticSpecs = generateLakeShoreAquaticSpecs({
+          waterRecords,
+          waterways: inWaterways,
+          bridges: allWaterBridges,
+          isInWaterBody,
+          focusPos: DEFAULT_SPAWN,
+          seed: MAP_ID,
+          maxSpecs: 560,
+        });
+        aquaticFloraCount = aquaticSpecs.length;
+        if (aquaticSpecs.length > 0) {
+          addCampusAquaticFloraBatch(envGroup, aquaticSpecs, {
+            namePrefix: `${prefix}_LakeAquaticFlora`,
+            waterY: Y_WATER,
+            disposable: true,
+          });
+        }
+        if (waterRecords.length > 0) {
+          waterfowlCtrl = createCampusLakeWaterfowl(root, {
+            waterRecords,
+            bridges: allWaterBridges,
+            waterY: Y_WATER,
+            prefix,
+            seed: MAP_ID,
+            maxDucks: 14,
+            scale: 0.72,
+          });
+        }
+      }
     }
   }
 
   // 建筑空间网格（供人行道/树阵净空查询）
   const bldgCell = 30;
   const bldgGrid = new Map();
-  for (const b of (plan.buildings || [])) {
+  for (const b of cleanPlanBuildings) {
     const c0x = Math.floor((b.minX - 6) / bldgCell), c1x = Math.floor((b.maxX + 6) / bldgCell);
     const c0z = Math.floor((b.minZ - 6) / bldgCell), c1z = Math.floor((b.maxZ + 6) / bldgCell);
     for (let bx = c0x; bx <= c1x; bx++) {
@@ -1316,23 +2059,54 @@ export function buildCampusBaseWorld({
     return false;
   };
 
-  // 运动场包围盒
-  const sportsBBoxes = [];
-  for (const sp of (plan.sportsFields || [])) {
-    if (sp.polyPts?.length >= 3) sportsBBoxes.push(polyBBox(sp.polyPts));
+  // 运动场真实旋转多边形 / 旋转 OBB 判别（严禁斜向球场粗 AABB 溢出误砍平行主干道人行道！）
+  const sportsShapes = [];
+  for (const sp of sanitizedRawSportsFields) {
+    if (sp.polyPts?.length >= 3) sportsShapes.push({ kind: 'poly', pts: sp.polyPts, bb: polyBBox(sp.polyPts) });
   }
-  for (const st of (plan.stadiumSpecs || [])) {
-    const r = Math.max(st.outerW || 96, st.outerD || 170) * 0.55;
-    sportsBBoxes.push({ minX: st.cx - r, maxX: st.cx + r, minZ: st.cz - r, maxZ: st.cz + r });
+  for (const st of sanitizedStadiumSpecs) {
+    const hw = (st.outerW || 96) * 0.5, hd = (st.outerD || 170) * 0.5;
+    const cornerR = Math.min(hw, st.outerR || hw * 0.92);
+    const rad = Math.hypot(hw, hd);
+    sportsShapes.push({ kind: 'capsule', cx: st.cx, cz: st.cz, hw, hd, cornerR, cosR: Math.cos(st.rotY || 0), sinR: Math.sin(st.rotY || 0), r: rad });
   }
-  for (const cr of (plan.courtSpecs || [])) {
-    const r = Math.max(cr.padW || cr.w || 20, cr.padD || cr.d || 32) * 0.55;
-    sportsBBoxes.push({ minX: cr.cx - r, maxX: cr.cx + r, minZ: cr.cz - r, maxZ: cr.cz + r });
+  for (const cr of sanitizedCourtSpecs) {
+    const hw = (cr.padW || cr.w || 20) * 0.5, hd = (cr.padD || cr.d || 32) * 0.5;
+    const rad = Math.hypot(hw, hd);
+    sportsShapes.push({ kind: 'obb', cx: cr.cx, cz: cr.cz, hw, hd, cosR: Math.cos(cr.rotY || 0), sinR: Math.sin(cr.rotY || 0), r: rad });
   }
   const inAnySports = (x, z, pad = 2.0) => {
-    for (let i = 0; i < sportsBBoxes.length; i++) {
-      const s = sportsBBoxes[i];
-      if (x >= s.minX - pad && x <= s.maxX + pad && z >= s.minZ - pad && z <= s.maxZ + pad) return true;
+    for (let i = 0; i < sportsShapes.length; i++) {
+      const s = sportsShapes[i];
+      if (s.kind === 'capsule') {
+        const dx = x - s.cx, dz = z - s.cz;
+        if (dx * dx + dz * dz > (s.r + pad) * (s.r + pad)) continue;
+        const lx = Math.abs(dx * s.cosR - dz * s.sinR);
+        const lz = Math.abs(dx * s.sinR + dz * s.cosR);
+        if (lx > s.hw + pad || lz > s.hd + pad) continue;
+        const straightHalf = Math.max(0, s.hd - s.cornerR);
+        const innerW = Math.max(0, s.hw - s.cornerR);
+        if (lz <= straightHalf || lx <= innerW) return true;
+        const cxC = lx - innerW, czC = lz - straightHalf;
+        if (cxC * cxC + czC * czC <= (s.cornerR + pad) * (s.cornerR + pad)) return true;
+      } else if (s.kind === 'obb') {
+        const dx = x - s.cx, dz = z - s.cz;
+        if (dx * dx + dz * dz > (s.r + pad) * (s.r + pad)) continue;
+        const lx = Math.abs(dx * s.cosR - dz * s.sinR);
+        const lz = Math.abs(dx * s.sinR + dz * s.cosR);
+        if (lx <= s.hw + pad && lz <= s.hd + pad) return true;
+      } else {
+        const b = s.bb;
+        if (x < b.minX - pad || x > b.maxX + pad || z < b.minZ - pad || z > b.maxZ + pad) continue;
+        if (ptInPolyXZ(x, z, s.pts)) return true;
+        if (pad > 0) {
+          const p2 = pad * pad;
+          for (let k = 0; k < s.pts.length; k++) {
+            const p0 = s.pts[k], p1 = s.pts[(k + 1) % s.pts.length];
+            if (distSqPtSeg(x, z, p0[0], p0[1], p1[0], p1[1]) <= p2) return true;
+          }
+        }
+      }
     }
     return false;
   };
@@ -1356,12 +2130,14 @@ export function buildCampusBaseWorld({
       uvScale: 0.3125,
       snapDist: 2.0,
       pruneStubLen: 0.6,
+      roadClearance,
+      roadStopAt: 'asphalt',
       isBlockedCurb: (mx, mz) => isWet(mx, mz) || roadIndex.nearAny(mx, mz, 0.4),
     });
   }
 
   // ========================
-  // G. Campus Open Suite 标准一级道路编译器 v3.1
+  // G. hibuaa 标准一级道路编译器 v3.1
   // ========================
   let roadBoundaryEdges = [];
   if (smoothRoads.length > 0) {
@@ -1378,6 +2154,10 @@ export function buildCampusBaseWorld({
       crosswalkSpecs: plan.crosswalkSpecs || [],
       sidewalkAvenueNames,
       getSidewalkSpec,
+      inDedicatedPlaza: Array.isArray(plan.dedicatedPlazas) && plan.dedicatedPlazas.length
+        ? (px, pz) => plan.dedicatedPlazas.some((b) => px >= b.minX && px <= b.maxX && pz >= b.minZ && pz <= b.maxZ)
+        : undefined,
+      enableCrossingPads: plan.meta?.roadScale?.enableCrossingPads !== false,
       Y: {
         ground: Y_GROUND,
         footway: Y_FOOTWAY,
@@ -1474,21 +2254,110 @@ export function buildCampusBaseWorld({
       }
     }
     // 校内普通尽端路：0mm 齐平矩形花岗岩封头道牙（排除红线跨界口、校门、隧道口、已实证调头盘、水面/桥头）
+    // 同时对每个红线跨界/校门出口车行道补建 3.8m 顺滑沥青缓坡 + 2.6m 人行道/路缘缓坡，彻底消除 28cm 校界台阶断崖！
     const endCurbGeos = [];
+    const boundaryRampRoadGeos = [];
+    const boundaryRampSwGeos = [];
+    const boundaryRampCurbGeos = [];
+    const buildSlopedRampGeo = (x0, z0, dirX, dirZ, halfWStart, halfWEnd, latCenter, len, yStart, yEnd, yFloor, tileM = 2.4) => {
+      const nx = -dirZ, nz = dirX;
+      const p0L = [x0 + nx * (latCenter - halfWStart), z0 + nz * (latCenter - halfWStart)];
+      const p0R = [x0 + nx * (latCenter + halfWStart), z0 + nz * (latCenter + halfWStart)];
+      const p1L = [x0 + dirX * len + nx * (latCenter - halfWEnd), z0 + dirZ * len + nz * (latCenter - halfWEnd)];
+      const p1R = [x0 + dirX * len + nx * (latCenter + halfWEnd), z0 + dirZ * len + nz * (latCenter + halfWEnd)];
+      const pos = [], norm = [], uv = [];
+      const inv = 1.0 / Math.max(0.1, tileM);
+      const emitQ = (a, b, c, d, fnx, fny, fnz, u0, v0, u1, v1, u2, v2, u3, v3) => {
+        pos.push(
+          a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2],
+          a[0], a[1], a[2], c[0], c[1], c[2], d[0], d[1], d[2],
+        );
+        for (let k = 0; k < 6; k++) norm.push(fnx, fny, fnz);
+        uv.push(u0, v0, u1, v1, u2, v2, u0, v0, u2, v2, u3, v3);
+      };
+      const dy = yEnd - yStart;
+      const sl = Math.hypot(len, dy) || 1;
+      const tnx = (-dy / sl) * dirX, tny = len / sl, tnz = (-dy / sl) * dirZ;
+      const aT = [p0L[0], yStart, p0L[1]], bT = [p0R[0], yStart, p0R[1]];
+      const cT = [p1R[0], yEnd, p1R[1]],   dT = [p1L[0], yEnd, p1L[1]];
+      const crossY = (bT[2] - aT[2]) * (cT[0] - aT[0]) - (bT[0] - aT[0]) * (cT[2] - aT[2]);
+      if (crossY >= 0) {
+        emitQ(aT, bT, cT, dT, tnx, tny, tnz, 0, 0, (halfWStart * 2) * inv, 0, (halfWEnd * 2) * inv, len * inv, 0, len * inv);
+      } else {
+        emitQ(aT, dT, cT, bT, tnx, tny, tnz, 0, 0, 0, len * inv, (halfWEnd * 2) * inv, len * inv, (halfWStart * 2) * inv, 0);
+      }
+      const aB = [p0L[0], yFloor, p0L[1]], bB = [p0R[0], yFloor, p0R[1]];
+      const cB = [p1R[0], yFloor, p1R[1]], dB = [p1L[0], yFloor, p1L[1]];
+      emitQ(aB, dB, dT, aT, -nx, 0, -nz, 0, 0, len * inv, 0, len * inv, 0.2, 0, 0.2);
+      emitQ(cB, bB, bT, cT,  nx, 0,  nz, 0, 0, len * inv, 0, len * inv, 0.2, 0, 0.2);
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+      geo.setAttribute('normal', new THREE.Float32BufferAttribute(norm, 3));
+      geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+      return geo;
+    };
+    const outRoadsForRamp = outsideContext?._cleanedRoads || outsideContext?.roads || [];
+    const findCollinearOuterHalfW = (x0, z0, ox, oz, fallbackHW) => {
+      let bestHW = fallbackHW, bestD = Infinity;
+      const qx = x0 + ox * 4.2, qz = z0 + oz * 4.2;
+      for (const r of outRoadsForRamp) {
+        const pts = r?.p;
+        if (!Array.isArray(pts) || pts.length < 2) continue;
+        const rhw = Math.max(2.2, (Number(r.w) || 9.0) * 0.5);
+        for (let k = 0; k < pts.length - 1; k++) {
+          const ax = pts[k][0], az = pts[k][1], bx = pts[k + 1][0], bz = pts[k + 1][1];
+          const sl = Math.hypot(bx - ax, bz - az);
+          if (sl < 1.0) continue;
+          const dot = Math.abs(((bx - ax) / sl) * ox + ((bz - az) / sl) * oz);
+          if (dot < 0.72) continue;
+          const d = Math.sqrt(distSqPtSeg(qx, qz, ax, az, bx, bz));
+          if (d < rhw + 2.5 && d < bestD) { bestD = d; bestHW = rhw; }
+        }
+      }
+      return Math.abs(bestHW - fallbackHW) <= 3.8 ? bestHW : fallbackHW;
+    };
     const endCurbH = Math.max(0.08, Y_ROAD_CURB - Y_GROUND);
+    const hasOutStreet = Boolean(outsideContext && effectivePerimeterSpec && effectivePerimeterSpec.streetscape !== false);
     for (const de of roadDeadEnds) {
       if (de.width < 5.0 || de.isStone) continue;
-      if (distPtCampusWall(de.x, de.z) <= 5.5) continue;
-      if (isNearGate(de.x, de.z)) continue;
       if (isInWaterBody(de.x, de.z)) continue;
       if (portalPts.some((pt) => Math.hypot(de.x - pt[0], de.z - pt[1]) <= 6.0)) continue;
       if (verifiedCulPts.some((pt) => Math.hypot(de.x - pt[0], de.z - pt[1]) <= 6.0)) continue;
+      const isBoundaryExit = distPtCampusWall(de.x, de.z) <= 6.5 || isNearGate(de.x, de.z);
+      if (isBoundaryExit) {
+        if (hasOutStreet) {
+          let ox = -de.ux, oz = -de.uz;
+          if (isInsideAnyCampus(de.x + ox * 4.0, de.z + oz * 4.0) && !isInsideAnyCampus(de.x - ox * 4.0, de.z - oz * 4.0)) {
+            ox = -ox; oz = -oz;
+          }
+          // 1) 车行道 3.8m 梯形宽度平滑衔接缓坡（同时消灭 28cm 竖向断崖与内外路宽错台！）
+          const outHW = findCollinearOuterHalfW(de.x, de.z, ox, oz, de.hw);
+          boundaryRampRoadGeos.push(buildSlopedRampGeo(de.x, de.z, ox, oz, de.hw, outHW, 0, 3.8, Y_ASPHALT, Y_OUT_ROAD + 0.002, Y_OUTSIDE, 2.4));
+          // 2) 两侧人行道与路缘石 2.2m 利落缓坡（避开建筑与横向主路）
+          if (de.swW >= 1.2) {
+            const rNx = -oz, rNz = ox;
+            for (const side of [-1, 1]) {
+              const curbLat = side * (de.hw + ROAD_CURB_W * 0.5);
+              const swLat = side * (de.hw + ROAD_CURB_W + de.swW * 0.5);
+              const chkX = de.x + ox * 1.6 + rNx * swLat;
+              const chkZ = de.z + oz * 1.6 + rNz * swLat;
+              if (nearAnyBuilding(chkX, chkZ, 0.5)) continue;
+              boundaryRampCurbGeos.push(buildSlopedRampGeo(de.x, de.z, ox, oz, ROAD_CURB_W * 0.5, ROAD_CURB_W * 0.5, curbLat, 2.2, Y_ROAD_CURB, -0.020, Y_OUTSIDE, 1.0));
+              boundaryRampSwGeos.push(buildSlopedRampGeo(de.x, de.z, ox, oz, de.swW * 0.5, de.swW * 0.5, swLat, 2.2, Y_SIDEWALK, -0.022, Y_OUTSIDE, 2.4));
+            }
+          }
+        }
+        continue;
+      }
       const g = new THREE.BoxGeometry(ROAD_CURB_W, endCurbH, de.hw * 2 + ROAD_CURB_W * 2);
       g.rotateY(-Math.atan2(de.uz, de.ux));
       g.translate(de.x - de.ux * (ROAD_CURB_W * 0.5), Y_GROUND + endCurbH * 0.5, de.z - de.uz * (ROAD_CURB_W * 0.5));
       endCurbGeos.push(g);
     }
     addMergedLayer(envGroup, `${prefix}_RoadEndCurbs`, endCurbGeos, getSharedGraniteCurbMat(), { receiveShadow: true, noBuildingFade: true });
+    addMergedLayer(envGroup, `${prefix}_GateRoadRamps`, boundaryRampRoadGeos, CAMPUS_ASPHALT_MAT, { receiveShadow: true, noBuildingFade: true });
+    addMergedLayer(envGroup, `${prefix}_GateSidewalkRamps`, boundaryRampSwGeos, mats.sidewalkPaver, { receiveShadow: true, noBuildingFade: true });
+    addMergedLayer(envGroup, `${prefix}_GateCurbRamps`, boundaryRampCurbGeos, getSharedGraniteCurbMat(), { receiveShadow: true, noBuildingFade: true });
   }
 
   // C-exec. 道路/人行道背缘编译完成后统一输出精确平行偏移草坪与边石（Block-Lawn v6.0 单一真源）
@@ -1509,10 +2378,9 @@ export function buildCampusBaseWorld({
   addMergedLayer(envGroup, `${prefix}_BridgeParapets`, bridgeParapetGeos, mats.bridgeParapet, { castShadow: true, noBuildingFade: true });
 
   // ========================
-  // I. 标准 3D 运动场馆（campus-sports-kit.js）
+  // I. 标准 3D 运动场馆（campus-sports-kit.js，已通过全局防重合自愈）
   // ========================
-  const upgradedSportsIds = new Set(plan.upgradedSportsIds || []);
-  const stadiumSpecs = plan.stadiumSpecs || [];
+  const stadiumSpecs = sanitizedStadiumSpecs;
   for (let i = 0; i < stadiumSpecs.length; i++) {
     const st = stadiumSpecs[i];
     addStandardTrackStadium(envGroup, {
@@ -1532,9 +2400,11 @@ export function buildCampusBaseWorld({
       name: st.name || `${prefix}_Stadium_${i + 1}`,
     });
   }
-  const courtSpecs = plan.courtSpecs || [];
+  const courtSpecs = sanitizedCourtSpecs;
   for (let i = 0; i < courtSpecs.length; i++) {
     const cr = courtSpecs[i];
+    const effPadW = Number.isFinite(cr.padW) ? cr.padW : (Number.isFinite(cr.w) ? cr.w : undefined);
+    const effPadD = Number.isFinite(cr.padD) ? cr.padD : (Number.isFinite(cr.d) ? cr.d : undefined);
     const common = {
       cx: cr.cx, cz: cr.cz,
       rotY: cr.rotY || 0,
@@ -1545,8 +2415,8 @@ export function buildCampusBaseWorld({
     if (cr.kind === 'basketball') {
       addStandardBasketballCourt(envGroup, {
         ...common,
-        ...(Number.isFinite(cr.padW) ? { padW: cr.padW } : {}),
-        ...(Number.isFinite(cr.padD) ? { padD: cr.padD } : {}),
+        ...(Number.isFinite(effPadW) ? { padW: effPadW } : {}),
+        ...(Number.isFinite(effPadD) ? { padD: effPadD } : {}),
         ...(Number.isFinite(cr.courtW) ? { courtW: cr.courtW } : {}),
         ...(Number.isFinite(cr.courtL) ? { courtL: cr.courtL } : {}),
         withHoops: true, withFence: false,
@@ -1554,8 +2424,8 @@ export function buildCampusBaseWorld({
     } else if (cr.kind === 'tennis') {
       addStandardTennisCourt(envGroup, {
         ...common,
-        ...(Number.isFinite(cr.padW) ? { padW: cr.padW } : {}),
-        ...(Number.isFinite(cr.padD) ? { padD: cr.padD } : {}),
+        ...(Number.isFinite(effPadW) ? { padW: effPadW } : {}),
+        ...(Number.isFinite(effPadD) ? { padD: effPadD } : {}),
         ...(Number.isFinite(cr.courtW) ? { courtW: cr.courtW } : {}),
         ...(Number.isFinite(cr.courtL) ? { courtL: cr.courtL } : {}),
         withNet: true, withChair: false,
@@ -1563,28 +2433,28 @@ export function buildCampusBaseWorld({
     } else if (cr.kind === 'volleyball') {
       addStandardVolleyballCourt(envGroup, {
         ...common,
-        ...(Number.isFinite(cr.padW) ? { padW: cr.padW } : {}),
-        ...(Number.isFinite(cr.padD) ? { padD: cr.padD } : {}),
+        ...(Number.isFinite(effPadW) ? { padW: effPadW } : {}),
+        ...(Number.isFinite(effPadD) ? { padD: effPadD } : {}),
         ...(Number.isFinite(cr.courtW) ? { courtW: cr.courtW } : {}),
         ...(Number.isFinite(cr.courtL) ? { courtL: cr.courtL } : {}),
         withNet: true,
       });
     } else if (cr.kind === 'football') {
-      const fPadW = Number.isFinite(cr.padW) ? cr.padW : 28;
-      const fPadD = Number.isFinite(cr.padD) ? cr.padD : 46;
+      const fPadW = Number.isFinite(effPadW) ? effPadW : 28;
+      const fPadD = Number.isFinite(effPadD) ? effPadD : 46;
       addStandardSmallFootballPitch(envGroup, {
         ...common,
         padW: fPadW,
         padD: fPadD,
-        pitchW: Number.isFinite(cr.pitchW) ? cr.pitchW : Math.max(16, fPadW - 4),
-        pitchL: Number.isFinite(cr.pitchL) ? cr.pitchL : Math.max(26, fPadD - 6),
+        pitchW: Number.isFinite(cr.pitchW) ? cr.pitchW : Math.max(14, fPadW - 4),
+        pitchL: Number.isFinite(cr.pitchL) ? cr.pitchL : Math.max(22, fPadD - 6),
       });
     }
   }
   // 其余未升级 OSM 副球场（零重叠渲染）
   const trackGeos = [], pitchGeos = [], courtBlueGeos = [], courtGreenGeos = [];
-  for (const sp of (plan.sportsFields || [])) {
-    if (upgradedSportsIds.has(sp.id) || !Array.isArray(sp.polyPts) || sp.polyPts.length < 3) continue;
+  for (const sp of sanitizedRawSportsFields) {
+    if (!Array.isArray(sp.polyPts) || sp.polyPts.length < 3) continue;
     if (sp.kind === 'track') {
       const g = buildFlatPolySlabGeo(sp.polyPts, sp.holes || null, Y_TRACK, Y_PITCH);
       if (g) trackGeos.push(g);
@@ -1643,19 +2513,19 @@ export function buildCampusBaseWorld({
     };
     const roofHistoric = { pos: [], norm: [], uv: [] };
     const roofModern = { pos: [], norm: [], uv: [] };
-    const streetWallBkt = { pos: [], norm: [], col: [] };
-    const streetFacades = perimeterSpec?.streetFacades || null;
+    const streetWallBkt = { pos: [], norm: [], uv: [], col: [] };
+    const streetFacades = effectivePerimeterSpec?.streetFacades || null;
     const gateGeos = [];
     builtCount = 0;
 
-    for (const b of (plan.buildings || [])) {
-      if (excludedIds.has(b.id) || !Array.isArray(b.polyPts) || b.polyPts.length < 3) continue;
-      if (walkthroughGateIds.has(b.id)) {
+    for (const b of cleanPlanBuildings) {
+      if (excludedIds.has(b.id) || (b.origId && excludedIds.has(b.origId)) || !Array.isArray(b.polyPts) || b.polyPts.length < 3) continue;
+      if (walkthroughGateIds.has(b.id) || (b.origId && walkthroughGateIds.has(b.origId))) {
         gateGeos.push(...buildWhiteboxGateArchGeos(b, Y_GROUND));
         builtCount++;
         continue;
       }
-      const sf = streetFacades && b.id ? streetFacades[b.id] : null;
+      const sf = streetFacades && (streetFacades[b.id] || (b.origId && streetFacades[b.origId])) || null;
       const h = Math.max(3.6, Math.min(130, Number(sf?.height ?? b.height) || 12.0));
       const cat = wallBuckets[b.category] ? b.category : 'academic';
       const bodyGeo = buildFlatPolySlabGeo(b.polyPts, b.holes || null, Y_BLDG_ROOF_BASE + h, Y_GROUND - 0.1);
@@ -1665,14 +2535,15 @@ export function buildCampusBaseWorld({
         splitWallAndRoof(bodyGeo, tmpWall, cat === 'historic' ? roofHistoric : roofModern);
         const baseC = new THREE.Color(sf.wallHex);
         for (let vi = 0; vi < tmpWall.pos.length; vi += 3) {
-          const vy = tmpWall.pos[vi + 1];
+          const vx = tmpWall.pos[vi], vy = tmpWall.pos[vi + 1], vz = tmpWall.pos[vi + 2];
           const nx = tmpWall.norm[vi], nz = tmpWall.norm[vi + 2];
-          // 柔和垂直明暗与朝向水彩微调，杜绝平涂塑料感
+          // 柔和垂直明暗与朝向水彩微调，叠加世界米制石材分缝 UV，杜绝平涂塑料感
           const hFrac = Math.max(0, Math.min(1, (vy - Y_GROUND) / Math.max(4, h)));
           const orientMul = 0.96 + 0.04 * (nx * 0.6 + nz * 0.4);
-          const gradMul = (0.94 + 0.09 * hFrac) * orientMul;
-          streetWallBkt.pos.push(tmpWall.pos[vi], vy, tmpWall.pos[vi + 2]);
+          const gradMul = (0.95 + 0.08 * hFrac) * orientMul;
+          streetWallBkt.pos.push(vx, vy, vz);
           streetWallBkt.norm.push(nx, tmpWall.norm[vi + 1], nz);
+          streetWallBkt.uv.push((Math.abs(nx) >= Math.abs(nz) ? vz : vx) * 0.42, (vy - Y_GROUND) * 0.42);
           streetWallBkt.col.push(
             Math.min(1, baseC.r * gradMul),
             Math.min(1, baseC.g * gradMul),
@@ -1736,10 +2607,16 @@ export function buildCampusBaseWorld({
       const sGeo = new THREE.BufferGeometry();
       sGeo.setAttribute('position', new THREE.Float32BufferAttribute(streetWallBkt.pos, 3));
       sGeo.setAttribute('normal', new THREE.Float32BufferAttribute(streetWallBkt.norm, 3));
+      sGeo.setAttribute('uv', new THREE.Float32BufferAttribute(streetWallBkt.uv, 2));
       sGeo.setAttribute('color', new THREE.Float32BufferAttribute(streetWallBkt.col, 3));
       sGeo.computeBoundingSphere();
       const sMat = new THREE.MeshStandardMaterial({
-        color: 0xffffff, vertexColors: true, roughness: 0.90, metalness: 0.0, envMapIntensity: 0.0,
+        color: 0xffffff,
+        map: getSharedPerimeterMasonryTex(),
+        vertexColors: true,
+        roughness: 0.90,
+        metalness: 0.0,
+        envMapIntensity: 0.0,
       });
       sMat.userData = { _disposableCampusMat: true };
       const sm = new THREE.Mesh(sGeo, sMat);
@@ -1765,12 +2642,16 @@ export function buildCampusBaseWorld({
     addMergedLayer(bldgGroup, `${prefix}_3A_CeremonialGates`, gateGeos, mats.bldgHistoric, { castShadow: true });
 
     // J2) 卫星真色洁净屋顶 + 勒脚裙座 + 女儿墙挑檐 + 哑光韵律窗带（严禁任何屋顶设备）
+    const detailExcluded = new Set(excludedIds);
+    for (const b of cleanPlanBuildings) {
+      if (b.origId && excludedIds.has(b.origId)) detailExcluded.add(b.id);
+    }
     archDetailStats = options.enableArchDetails === false
       ? { detailedCount: 0, slopedCount: 0, meshCount: 0 }
-      : buildSatelliteBuildingDetails(bldgGroup, plan.buildings, {
+      : buildSatelliteBuildingDetails(bldgGroup, cleanPlanBuildings, {
           groundY: Y_GROUND,
           roofBaseY: Y_BLDG_ROOF_BASE,
-          excludedIds,
+          excludedIds: detailExcluded,
           walkthroughGateIds,
           streetFacades,
           prefix,
@@ -1800,7 +2681,7 @@ export function buildCampusBaseWorld({
   const preL1Children = new Set(root.children);
   const preL1TreeCount = cozyTreeSpecs.length;
   const l1Zones = typeof mountRegisteredZones === 'function'
-    ? mountRegisteredZones(root, { mats, addCollider, addCozyTree, excludedIds })
+    ? mountRegisteredZones(root, { mats, addCollider, addCozyTree, excludedIds, roadClearance })
     : { mounted: [] };
   // 挂载动态隐藏指定底图白模与旧 L1 分区接口：无论是否带 URL query，共创 Three.js / 蓝图挂载时都能 0 残影替换旧楼！
   const l1ZoneChildren = new Set([...root.children].filter((ch) => !preL1Children.has(ch)));
@@ -1893,16 +2774,32 @@ export function buildCampusBaseWorld({
     for (const g of (plan.gates || [])) {
       if (Math.hypot(x - g.x, z - g.z) < pad) return true;
     }
+    for (const sg of (effectivePerimeterSpec?.secondaryGates || [])) {
+      if (!sg || !Number.isFinite(sg.x) || !Number.isFinite(sg.z)) continue;
+      const sgPad = Math.max(pad, (Number(sg.clearHalfW) || 6.5) + (Number(sg.pierW) || 1.6) + (sg.hasSidePortals !== false ? 8.5 : 5.5));
+      if (Math.hypot(x - sg.x, z - sg.z) < sgPad) return true;
+    }
+    return false;
+  };
+  const placedArcadeQuads = perimResult?.placedArcadeQuads || [];
+  const nearAnyArcade = (x, z, pad = 2.4) => {
+    for (let i = 0; i < placedArcadeQuads.length; i++) {
+      const q = placedArcadeQuads[i];
+      if (x < q.bb.minX - pad || x > q.bb.maxX + pad || z < q.bb.minZ - pad || z > q.bb.maxZ + pad) continue;
+      if (ptInPolyXZ(x, z, q.pts) || distPtPolyEdgesXZ(x, z, q.pts) <= pad) return true;
+    }
     return false;
   };
 
   const treeCell = 10;
   const placedTreeGrid = new Map();
+  const bldgTreePad = Number(plan.meta?.treeBuildingPad) || 3.6;
   const canPlaceTree = (x, z, minD, roadPad, allowNearPath) => {
     if (!isInsideAnyCampus(x, z)) return false;
     if (inVista(x, z) || nearAnyGate(x, z, 11.5)) return false;
     if (isWet(x, z) || waterwayIndex.nearAny(x, z, 1.8)) return false;
-    if (nearAnyBuilding(x, z, 3.6)) return false;
+    if (nearAnyBuilding(x, z, bldgTreePad)) return false;
+    if (nearAnyArcade(x, z, 2.4)) return false;
     if (inAnySports(x, z, 2.8)) return false;
     if (roadPad > 0 && roadIndex.nearAny(x, z, roadPad)) return false;
     if (!allowNearPath && pathIndex.nearAny(x, z, 1.6)) return false;
@@ -1929,15 +2826,18 @@ export function buildCampusBaseWorld({
     return true;
   };
 
-  // K1) 等距法向行道树（一级旗舰/二级礼仪干道严格双侧镜像成对种植，单侧受阻不静默破对称）
+  // K1) 等距法向行道树（一级旗舰/二级礼仪干道严格双侧镜像成对种植；非旗舰次级园路穿插花木海棠林荫与滨水垂柳！）
   const avePalette = options.avenuePalette || ['huai', 'ginkgo', 'sycamore'];
   let avePlaced = 0;
   let symDropped = 0;
-  for (const r of smoothRoads) {
+  let blossomPlaced = 0;
+  for (let ri = 0; ri < smoothRoads.length; ri++) {
+    const r = smoothRoads[ri];
     const w = r.width || 7.0;
     if (w < 6.4) continue;
     const spec = getSidewalkSpec(r);
     const strictPair = spec.grade === 'flagship' || spec.grade === 'secondary_ave';
+    const isBlossomLane = !strictPair && (ri % 5 === 2);
     const offset = w * 0.5 + ROAD_CURB_W + spec.treeOffsetFromCurb;
     const spacing = w >= 8.2 ? 13.5 : 15.5;
     const pts = r.pts || [];
@@ -1952,9 +2852,16 @@ export function buildCampusBaseWorld({
       for (let d = acc; d < len - 5.0; d += spacing) {
         const bx = x0 + ux * d, bz = z0 + uz * d;
         const hPair = hash01(bx * 0.17, bz * 0.19);
-        const spPair = avePalette[Math.floor(hPair * avePalette.length) % avePalette.length];
-        const treeH = +(9.4 + hPair * 2.0).toFixed(2);
-        const treeR = +(3.5 + hPair * 0.6).toFixed(2);
+        const nearWaterAve = waterwayIndex.nearAny(bx, bz, 12.0) || isInWaterBody(bx, bz, 12.0);
+        const spPair = nearWaterAve
+          ? 'weeping_willow'
+          : (isBlossomLane ? 'haitang_bloom' : avePalette[Math.floor(hPair * avePalette.length) % avePalette.length]);
+        const treeH = spPair === 'haitang_bloom'
+          ? +(7.2 + hPair * 1.4).toFixed(2)
+          : (spPair === 'weeping_willow' ? +(8.8 + hPair * 1.4).toFixed(2) : +(9.4 + hPair * 2.0).toFixed(2));
+        const treeR = spPair === 'haitang_bloom'
+          ? +(3.05 + hPair * 0.45).toFixed(2)
+          : (spPair === 'weeping_willow' ? +(3.8 + hPair * 0.5).toFixed(2) : +(3.5 + hPair * 0.6).toFixed(2));
         const baseY = spec.treeInSidewalk ? Y_SIDEWALK : Y_LAWN;
 
         const rHasLeft = r.leftSidewalk !== false;
@@ -1973,6 +2880,7 @@ export function buildCampusBaseWorld({
             for (const [tx, tz] of [[txL, tzL], [txR, tzR]]) {
               if (commitTree({ species: spPair, x: tx, z: tz, base: baseY, height: treeH, crownR: treeR }, 8.0, 1.4, true)) {
                 avePlaced++;
+                if (spPair === 'haitang_bloom') blossomPlaced++;
                 if (spec.treeInSidewalk && typeof prefabs.placeTreePit === 'function') {
                   prefabs.placeTreePit(tx, Y_SIDEWALK, tz, { size: spec.treePitSize || 1.30 });
                 }
@@ -1995,6 +2903,7 @@ export function buildCampusBaseWorld({
             }, 8.0, 1.4, true);
             if (ok) {
               avePlaced++;
+              if (spPair === 'haitang_bloom') blossomPlaced++;
               if (spec.treeInSidewalk && typeof prefabs.placeTreePit === 'function') {
                 prefabs.placeTreePit(tx, Y_SIDEWALK, tz, { size: spec.treePitSize || 1.30 });
               }
@@ -2010,21 +2919,40 @@ export function buildCampusBaseWorld({
     console.warn(`[SYMMETRIC_TREE_DROPPED] ${MAP_ID}: skipped ${symDropped} unpaired flagship/secondary avenue tree slots to preserve symmetry`);
   }
 
-  // K2) 校内四源多时段卫星真实乔木（严禁侵入道路双侧 6.2m 行道树廊道）
+  // K2) 校内四源多时段卫星真实乔木（含自然成团花色树 haitang_bloom + 滨水垂柳 weeping_willow，严禁侵入道路双侧 6.2m 行道树廊道）
   let satPlaced = 0;
+  const placedLawnTrees = [];
   const satBiome = typeof satFoliage?.getSatBiomeGrid === 'function' ? satFoliage.getSatBiomeGrid() : null;
   const satTrees = Array.isArray(satFoliage?.SAT_TREES) ? satFoliage.SAT_TREES : [];
   const satSpecies = satFoliage?.SAT_SPECIES || ['huai', 'ginkgo', 'cedar', 'oil_pine', 'willow', 'maple'];
+  const spawnX0 = Number.isFinite(DEFAULT_SPAWN?.x) ? DEFAULT_SPAWN.x : 0;
+  const spawnZ0 = Number.isFinite(DEFAULT_SPAWN?.z) ? DEFAULT_SPAWN.z : 0;
+
   for (let i = 0; i < satTrees.length; i++) {
     const [tx, tz, sc, spIdx] = satTrees[i];
     if (roadIndex.nearAny(tx, tz, 6.2)) continue;
-    const sp = satSpecies[spIdx] || 'huai';
+    let sp = satSpecies[spIdx] || 'huai';
     const isConifer = sp === 'cedar' || sp === 'oil_pine' || sp === 'cypress';
     const inIsl = waterRecords.some((wb) => wb.islands.some((isl) => ptInPolyXZ(tx, tz, isl)));
+    const nearWater = waterwayIndex.nearAny(tx, tz, 14.0) || isInWaterBody(tx, tz, 14.0);
+    if (!isConifer && nearWater && (sp === 'willow' || hash01(tx * 0.21, tz * 0.17) > 0.52)) {
+      sp = 'weeping_willow';
+    } else if (!isConifer && sp !== 'weeping_willow') {
+      // 以 46m 空间团块噪声自然织入 2–5 株海棠/樱花花色树群，并在出生点视野内确保可见花色树景
+      const gCellX = Math.floor(tx / 46);
+      const gCellZ = Math.floor(tz / 46);
+      const groveH = hash01(gCellX * 0.73 + 3.1, gCellZ * 0.61 + 5.7);
+      const nearSpawnArea = Math.hypot(tx - spawnX0, tz - spawnZ0) < 135;
+      if ((groveH > 0.74 && hash01(tx * 0.13, tz * 0.17) > 0.24)
+        || (nearSpawnArea && hash01(tx * 0.19, tz * 0.23) > 0.76)) {
+        sp = 'haitang_bloom';
+      }
+    }
     const bm = satBiome ? sampleSatBiome(satBiome, tx, tz) : 1;
-    const baseY = inIsl ? Y_ISLAND : (bm >= 1 ? Y_LAWN : Y_GROUND);
-    const hBase = isConifer ? 11.4 : (sp === 'willow' ? 9.4 : 10.6);
-    const rBase = sp === 'willow' ? 4.0 : (isConifer ? 3.7 : 3.9);
+    const onLawn = inIsl || isOnCampusLawn(tx, tz);
+    const baseY = inIsl ? Y_ISLAND : ((onLawn || bm >= 1) ? Y_LAWN : Y_GROUND);
+    const hBase = isConifer ? 11.4 : (sp === 'haitang_bloom' ? 7.4 : (sp === 'willow' || sp === 'weeping_willow' ? 9.2 : 10.6));
+    const rBase = sp === 'haitang_bloom' ? 3.25 : (sp === 'willow' || sp === 'weeping_willow' ? 4.0 : (isConifer ? 3.7 : 3.9));
     const minD = sc > 1.22 ? 6.2 : (sc > 1.04 ? 5.2 : 4.4);
     const ok = commitTree({
       species: sp,
@@ -2033,7 +2961,139 @@ export function buildCampusBaseWorld({
       height: +(hBase * sc).toFixed(2),
       crownR: +(rBase * Math.pow(sc, 0.85)).toFixed(2),
     }, minD, 6.2, false);
-    if (ok) satPlaced++;
+    if (ok) {
+      satPlaced++;
+      if (sp === 'haitang_bloom') blossomPlaced++;
+      if (onLawn) placedLawnTrees.push({ x: tx, z: tz, baseY, isBlossom: sp === 'haitang_bloom', dSpawn: Math.hypot(tx - spawnX0, tz - spawnZ0) });
+    }
+  }
+
+  // 保底花色树：确保全站 860 所每所校园至少拥有 2–5 株真实 haitang_bloom 花树（供全校花瓣雨锚定）
+  if (blossomPlaced < 2 && cozyTreeSpecs.length > 0) {
+    const upgradeCands = [];
+    for (let i = preL1TreeCount; i < cozyTreeSpecs.length; i++) {
+      const sp = cozyTreeSpecs[i].species;
+      if (sp === 'huai' || sp === 'ginkgo' || sp === 'sycamore' || sp === 'maple' || sp === 'haitang') {
+        upgradeCands.push({ idx: i, d: Math.hypot((cozyTreeSpecs[i].x || 0) - spawnX0, (cozyTreeSpecs[i].z || 0) - spawnZ0) });
+      }
+    }
+    upgradeCands.sort((a, b) => a.d - b.d);
+    const targetUp = Math.min(4, upgradeCands.length);
+    for (let k = 0; k < targetUp; k++) {
+      const t = cozyTreeSpecs[upgradeCands[k].idx];
+      t.species = 'haitang_bloom';
+      t.height = +Math.min(8.6, Math.max(6.4, (t.height || 8.0) * 0.78)).toFixed(2);
+      t.crownR = +Math.min(3.6, Math.max(2.8, (t.crownR || 3.4) * 0.90)).toFixed(2);
+      blossomPlaced++;
+    }
+  }
+
+  // K3) 林下与草坪边缘标准雕塑水彩灌木层次（100% 复用 Campus_CozyTrees: shrub / shrub_blossom / shrub_gold，0 额外 DrawCall！）
+  const shrubCell = 6;
+  const placedShrubGrid = new Map();
+  let shrubPlaced = 0;
+  const maxShrubs = Math.min(380, Math.max(28, Math.round((satPlaced + avePlaced) * 0.58)));
+  const canPlaceShrub = (x, z) => {
+    if (!isInsideAnyCampus(x, z)) return false;
+    if (!isOnCampusLawn(x, z)) return false;
+    if (inVista(x, z) || nearAnyGate(x, z, 10.5)) return false;
+    if (Math.hypot(x - spawnX0, z - spawnZ0) < 7.2) return false;
+    if (isWet(x, z) || waterwayIndex.nearAny(x, z, 2.0)) return false;
+    if (nearAnyBuilding(x, z, 2.5) || nearAnyArcade(x, z, 2.1)) return false;
+    if (inAnySports(x, z, 2.4)) return false;
+    if (roadIndex.nearAny(x, z, 3.0) || pathIndex.nearAny(x, z, 1.5)) return false;
+    // 避让乔木树干（>=1.65m）与相邻灌木（>=1.65m）
+    const tcx = Math.floor(x / treeCell), tcz = Math.floor(z / treeCell);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const arr = placedTreeGrid.get(`${tcx + dx},${tcz + dz}`);
+        if (!arr) continue;
+        for (let i = 0; i < arr.length; i++) {
+          if ((arr[i][0] - x) ** 2 + (arr[i][1] - z) ** 2 < 1.65 * 1.65) return false;
+        }
+      }
+    }
+    const scx = Math.floor(x / shrubCell), scz = Math.floor(z / shrubCell);
+    for (let dx = -1; dx <= 1; dx++) {
+      for (let dz = -1; dz <= 1; dz++) {
+        const arr = placedShrubGrid.get(`${scx + dx},${scz + dz}`);
+        if (!arr) continue;
+        for (let i = 0; i < arr.length; i++) {
+          if ((arr[i][0] - x) ** 2 + (arr[i][1] - z) ** 2 < 1.65 * 1.65) return false;
+        }
+      }
+    }
+    return true;
+  };
+  const commitShrub = (x, z, baseY, nearBlossom) => {
+    if (!canPlaceShrub(x, z)) return false;
+    const h1 = hash01(x * 0.31 + 1.7, z * 0.29 + 2.3);
+    const h2 = hash01(z * 0.23 + 4.1, x * 0.37 + 0.9);
+    const blossomCut = nearBlossom ? 0.56 : 0.72;
+    const sp = h1 > blossomCut ? 'shrub_blossom' : (h1 < 0.17 ? 'shrub_gold' : 'shrub');
+    addCozyTree({
+      species: sp,
+      x: +x.toFixed(2),
+      z: +z.toFixed(2),
+      base: baseY,
+      height: +(0.78 + h2 * 0.62).toFixed(2),
+      crownR: +(0.68 + h2 * 0.48).toFixed(2),
+    });
+    const sk = `${Math.floor(x / shrubCell)},${Math.floor(z / shrubCell)}`;
+    let arr = placedShrubGrid.get(sk);
+    if (!arr) { arr = []; placedShrubGrid.set(sk, arr); }
+    arr.push([x, z]);
+    shrubPlaced++;
+    return true;
+  };
+
+  // 按到出生点距离排序，优先丰盈入口与核心区林下灌木群，再铺展全校绿地
+  placedLawnTrees.sort((a, b) => a.dSpawn - b.dSpawn);
+  for (let i = 0; i < placedLawnTrees.length && shrubPlaced < maxShrubs; i++) {
+    const tr = placedLawnTrees[i];
+    const hSel = hash01(tr.x * 0.11, tr.z * 0.13);
+    if (!tr.isBlossom && tr.dSpawn > 130 && hSel > 0.44) continue;
+    const clusterN = tr.isBlossom ? 2 : (hSel < 0.16 ? 3 : (hSel < 0.36 ? 2 : 1));
+    const baseAng = hash01(tr.x * 0.27, tr.z * 0.19) * Math.PI * 2;
+    for (let k = 0; k < clusterN && shrubPlaced < maxShrubs; k++) {
+      const ang = baseAng + k * (1.85 + hash01(tr.x + k, tr.z - k) * 0.65);
+      const rad = 1.95 + hash01(tr.z + k * 3.1, tr.x - k * 2.7) * 1.15;
+      commitShrub(tr.x + Math.cos(ang) * rad, tr.z + Math.sin(ang) * rad, tr.baseY, tr.isBlossom);
+    }
+  }
+  // 极小/低密度校园兜底：若草坪乔木较少导致灌木偏少，直接从校内草坪多边形净空补种疏朗花境灌木群
+  if (shrubPlaced < 16 && resolvedLawnPolys.length > 0) {
+    const sortedLawns = [...resolvedLawnPolys].sort((a, b) => {
+      const da = Math.hypot((a.bb.minX + a.bb.maxX) * 0.5 - spawnX0, (a.bb.minZ + a.bb.maxZ) * 0.5 - spawnZ0);
+      const db = Math.hypot((b.bb.minX + b.bb.maxX) * 0.5 - spawnX0, (b.bb.minZ + b.bb.maxZ) * 0.5 - spawnZ0);
+      return da - db;
+    });
+    for (let li = 0; li < sortedLawns.length && shrubPlaced < 24; li++) {
+      const lw = sortedLawns[li];
+      const step = Math.max(7.5, Math.min(14.0, Math.sqrt((lw.bb.maxX - lw.bb.minX) * (lw.bb.maxZ - lw.bb.minZ)) / 4));
+      for (let gz = lw.bb.minZ + 3.0; gz <= lw.bb.maxZ - 3.0 && shrubPlaced < 24; gz += step) {
+        for (let gx = lw.bb.minX + 3.0; gx <= lw.bb.maxX - 3.0 && shrubPlaced < 24; gx += step) {
+          const jx = gx + (hash01(gx * 0.19, gz * 0.23) - 0.5) * 3.2;
+          const jz = gz + (hash01(gz * 0.17, gx * 0.29) - 0.5) * 3.2;
+          if (commitShrub(jx, jz, Y_LAWN, li % 2 === 0)) {
+            if (shrubPlaced < 24) commitShrub(jx + 1.85, jz + 0.9, Y_LAWN, li % 2 === 0);
+          }
+        }
+      }
+    }
+  }
+
+  // 自动定向全校每一株滨水/临路垂柳，使其弯曲树干与探水长枝优雅向最近水面（优先）或路面倾斜！
+  for (let i = 0; i < cozyTreeSpecs.length; i++) {
+    const t = cozyTreeSpecs[i];
+    if (t && t.species === 'weeping_willow' && !Number.isFinite(t.rotY)) {
+      t.rotY = computeWillowLeanRotY(t.x, t.z, {
+        waterBodies: waterRecords,
+        waterways: inWaterways,
+        roads: smoothRoads,
+        paths: smoothPaths,
+      });
+    }
   }
 
   const { stats: prefabStats } = prefabs.flush();
@@ -2061,25 +3121,39 @@ export function buildCampusBaseWorld({
     return cozyTreeSpecs.length - kept.length;
   };
 
+  // 汇总全校所有乔木与雕塑灌木（含 L1 共创区独立 addCozyTree 树、行道树、卫星树、K3 灌木），确保载具泊位 100% 严避每一棵树干与灌木！
+  const allFoliageGrid = new Map();
+  for (let i = 0; i < cozyTreeSpecs.length; i++) {
+    const t = cozyTreeSpecs[i];
+    if (!Number.isFinite(t?.x) || !Number.isFinite(t?.z)) continue;
+    const k = `${Math.floor(t.x / treeCell)},${Math.floor(t.z / treeCell)}`;
+    let arr = allFoliageGrid.get(k);
+    if (!arr) { arr = []; allFoliageGrid.set(k, arr); }
+    arr.push([t.x, t.z]);
+  }
+
   const ambientLife = populateCampusAmbientLife({
     root,
     prefix,
     mapId: MAP_ID,
     smoothRoads,
     smoothPaths,
+    buildings: cleanPlanBuildings,
     gates: plan.gates || [],
     crosswalkSpecs: plan.crosswalkSpecs || [],
     defaultSpawn: DEFAULT_SPAWN,
     getSidewalkSpec,
     isInsideAnyCampus,
+    isOnCampusLawn,
     nearAnyBuilding,
     inAnySports,
     isWet,
     waterwayIndex,
     roadIndex,
     pathIndex,
-    placedTreeGrid,
+    placedTreeGrid: allFoliageGrid,
     treeCell,
+    noParkingZones: plan.noParkingZones || [],
     Y: { ground: Y_GROUND, footway: Y_FOOTWAY, asphalt: Y_ASPHALT, sidewalk: Y_SIDEWALK },
     enableCars: options.enableCars !== false,
     enableBikes: options.enableBikes !== false,
@@ -2193,8 +3267,8 @@ export function buildCampusBaseWorld({
     }
 
     // 3) 全部具名体育场/馆
-    for (let i = 0; i < (plan.stadiumSpecs || []).length; i++) {
-      const st = plan.stadiumSpecs[i];
+    for (let i = 0; i < sanitizedStadiumSpecs.length; i++) {
+      const st = sanitizedStadiumSpecs[i];
       if (!st || !Number.isFinite(st.cx) || !Number.isFinite(st.cz)) continue;
       const nm = cleanLbl(st.name);
       if (!isRealName(nm) || /_Stadium_\d+$/i.test(nm)) continue;
@@ -2311,7 +3385,26 @@ export function buildCampusBaseWorld({
     mapLandmarks: mapMeta.landmarks,
     mapPois: mapMeta.pois,
     mapRoadLabels: mapMeta.roadLabels,
+    minimapVectorData: {
+      campusBoundary: plan.campusBoundary || [],
+      campusEnclaves: plan.campusEnclaves || [],
+      lawns: finalRegularizedLawns.length ? finalRegularizedLawns : (plan.complexLawns || []),
+      waterBodies: plan.waterBodies || [],
+      waterways: plan.waterways || [],
+      stadiumSpecs,
+      courtSpecs,
+      sportsFields: sanitizedRawSportsFields,
+      roads: smoothRoads,
+      paths: smoothPaths,
+      buildings: cleanPlanBuildings,
+      gates: plan.gates || [],
+      outsideRoads: outsideContext?._cleanedRoads || outsideContext?.roads || [],
+      outsideWaters: outsideContext?.waters || [],
+      outsideWaterways: outsideContext?.waterways || [],
+      outsideBuildings: outsideContext?._keptBuildings || outsideContext?.buildings || [],
+    },
     lawnSnapStats,
+    roadClearance,
     colliders,
     pedestrianRoutes: ambientLife.pedestrianRoutes,
     pedestrianChatClusters: ambientLife.pedestrianChatClusters,
@@ -2320,14 +3413,22 @@ export function buildCampusBaseWorld({
     trackStats: {
       buildings: builtCount,
       outsideBuildings: outBldgCount,
-      lawns: lawnItemsRaw.length || (plan.complexLawns || []).length,
+      lawns: finalRegularizedLawns.length || (plan.complexLawns || []).length,
       roads: smoothRoads.length,
       paths: smoothPaths.length,
       waterBodies: waterRecords.length,
       waterways: inWaterways.length,
+      aquaticFlora: aquaticFloraCount,
+      waterfowl: waterfowlCtrl?.count || 0,
       bridges: autoBridges.length + pathBridges.length,
       stadiums: stadiumSpecs.length,
       courts: courtSpecs.length,
+      layoutSanitizeStats: {
+        roads: roadBldgClean.stats,
+        stadiumRoads: roadStadiumClean.stats,
+        sports: sportsSanitized.stats,
+        lawns: lawnSanitizeStats,
+      },
       aveTrees: avePlaced,
       symTreesDropped: symDropped,
       satTrees: satPlaced,
@@ -2347,6 +3448,7 @@ export function buildCampusBaseWorld({
     },
     update: (dt, elapsed, envState) => {
       if (waterCtrl) waterCtrl.update(dt, elapsed, envState);
+      if (waterfowlCtrl) waterfowlCtrl.update(dt, elapsed);
       const sunInt = envState?.sunInt;
       if (typeof sunInt === 'number' && _bgGrayMats.length) {
         const dA = THREE.MathUtils.clamp((sunInt - 0.75) / 1.1, 0, 1);
@@ -2367,6 +3469,9 @@ export function buildCampusBaseWorld({
     dispose: () => {
       if (waterCtrl && typeof waterCtrl.dispose === 'function') {
         try { waterCtrl.dispose(); } catch {}
+      }
+      if (waterfowlCtrl && typeof waterfowlCtrl.dispose === 'function') {
+        try { waterfowlCtrl.dispose(); } catch {}
       }
       for (const dt of ownedDepthTexs) {
         try { dt.dispose(); } catch {}

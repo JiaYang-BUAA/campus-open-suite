@@ -20,15 +20,26 @@ export function detectGpuProfile(renderer) {
   const memGB = (typeof navigator !== 'undefined' && Number(navigator.deviceMemory)) || 0;
 
   const isSoftware = /SwiftShader|llvmpipe|Microsoft Basic Render|Software|ANGLE.*WARP|Apple Software/i.test(rendererName);
-  const isDiscrete = !isSoftware && /NVIDIA|GeForce|Quadro|RTX|GTX|Tesla|Radeon\s+RX\b|Radeon\s+Pro\b|AMD\s+RX\b|FirePro|Arc\s+[AB]\d{3}|Apple\s+M\d+\s+(Pro|Max|Ultra)/i.test(rendererName);
+  const isEntryDiscrete = !isSoftware && /\b(?:MX\s*[1-5]\d{2}|GT\s*(?:7[1-4]0|1030))\b/i.test(rendererName);
+  const isDiscrete = !isSoftware && !isEntryDiscrete && /NVIDIA|GeForce|Quadro|RTX|GTX|Tesla|Radeon\s+RX\b|Radeon\s+Pro\b|AMD\s+RX\b|FirePro|Arc\s+[AB]\d{3}|Apple\s+M\d+\s+(Pro|Max|Ultra)/i.test(rendererName);
   const isIntegratedBrand = !isSoftware && !isDiscrete && (
     /Intel.*(UHD|HD\s*Graphics|Iris|Graphics|Arc\(TM\)|Arc\s+Graphics|GMA)/i.test(rendererName) ||
     /AMD.*Radeon(\(TM\))?\s*(Graphics|Vega|610M|660M|680M|740M|760M|780M|860M|880M|890M|R[2-7]\b)/i.test(rendererName) ||
     /Radeon\s+Vega\s+[36789]\b|Radeon\s+Vega\s+1[01]\b/i.test(rendererName)
   );
-  // 浏览器隐私屏蔽显卡型号时，按低核低内存轻薄本特征兜底识别
-  const isLowSpecFallback = !isSoftware && !isDiscrete && !rendererName && cores > 0 && cores <= 4 && memGB > 0 && memGB <= 8;
-  const tier = isSoftware ? 'software' : ((isIntegratedBrand || isLowSpecFallback) ? 'integrated' : 'discrete');
+  // Apple M1-M4 基础版芯片（MacBook Air / 入门 Pro）、Safari 隐藏型号 "Apple GPU" 与 MX 轻薄独显：
+  // 归入 mid 档（默认关闭冗余 2×MSAA 深度 Blit 与全屏 CSS 模糊、保留 FXAA 3.11 + 高清描边 + 2048 阴影，画质几乎无差但显存带宽直降 55%+！）
+  const isAppleBaseOrMasked = !isSoftware && !isDiscrete && !isIntegratedBrand && (
+    /Apple\s+M\d+\b|^Apple\s+GPU$/i.test(rendererName) ||
+    isEntryDiscrete ||
+    (!rendererName && (cores === 0 || cores <= 10 || memGB === 0 || memGB <= 16))
+  );
+  const isLowSpecFallback = !isSoftware && !isDiscrete && !isIntegratedBrand && !rendererName && cores > 0 && cores <= 4 && memGB > 0 && memGB <= 8;
+  const tier = isSoftware
+    ? 'software'
+    : ((isIntegratedBrand || isLowSpecFallback)
+      ? 'integrated'
+      : (isAppleBaseOrMasked ? 'mid' : 'discrete'));
   return {
     tier,
     rendererName: rendererName || 'unknown',
@@ -61,7 +72,7 @@ export function createPowerGovernor({ isTouchDevice = false, gpuProfile = null }
   let lastUnfocused = false;
 
   let _gpuProfile = gpuProfile || { tier: 'discrete', rendererName: 'unknown', isSoftware: false, isLowGpu: false };
-  const baseLevelFor = (prof) => (prof?.isSoftware ? 3 : (prof?.isLowGpu ? 2 : 0));
+  const baseLevelFor = (prof) => (prof?.isSoftware ? 3 : (prof?.isLowGpu ? 2 : (prof?.tier === 'mid' ? 1 : 0)));
   let _reliefLevel = baseLevelFor(_gpuProfile);
   let _frameEmaMs = 16.67;
   let _slowAccumMs = 0;
@@ -138,13 +149,14 @@ export function createPowerGovernor({ isTouchDevice = false, gpuProfile = null }
       return -1;
     }
     _frameEmaMs = _frameEmaMs * 0.90 + Math.min(rawDtMs, 110) * 0.10;
-    const isDiscrete = _gpuProfile.tier === 'discrete';
+    // 灵敏但防误触发的阶梯护航：持续低于 ~42.5 FPS (23.5ms) 满 2.2s 先自动卸掉冗余 2×MSAA 与全屏 CSS 模糊（保留 FXAA 3.11 + 描边，几乎零画质损失）；
+    // 若仍低于 ~33 FPS (30ms) 满 2.8s 进 2 级（1.0x DPR + 1024 阴影 + 远距动态半频）；低于 ~26 FPS (38ms) 满 3.2s 进 3 级。
     const threshMs = _reliefLevel === 0
-      ? (isDiscrete ? 36.0 : 30.0)
-      : (_reliefLevel === 1 ? 35.0 : 41.0);
+      ? 23.5
+      : (_reliefLevel === 1 ? 30.0 : 38.0);
     const holdMs = _reliefLevel === 0
-      ? (isDiscrete ? 4200 : 2800)
-      : (_reliefLevel === 1 ? 3500 : 4000);
+      ? 2200
+      : (_reliefLevel === 1 ? 2800 : 3200);
     if (_frameEmaMs >= threshMs) {
       _slowAccumMs += Math.min(rawDtMs, 80);
       if (_slowAccumMs >= holdMs) {
@@ -270,28 +282,30 @@ export function createPowerGovernor({ isTouchDevice = false, gpuProfile = null }
     if (qualityTier === 'ultra') {
       return {
         enabled: true,
+        powerSaveMode: false,
         size: 256,
         maxDist: 102,
         orthoMaxDist: 92,
         orthoMaxSpan: 140,
         far: 125,
-        moveIntervalMs: 75,
+        moveIntervalMs: 0,
         stillIntervalMs: 460,
         idleIntervalMs: 1200,
         isIdle: isIdle || isUnfocused,
       };
     }
-    // high（默认独显）：192x192（省 44% 填充率）+ 84m 近湖激活 + 105m 局部池畔裁剪面 + 旋转 140ms / 走动 580ms
+    // high（默认独显）：60Hz 移动期实时同步倒影（moveIntervalMs=0，零延迟卡顿）+ 84m 近湖激活 + 105m 局部池畔裁剪面
     return {
       enabled: true,
-      size: 192,
+      powerSaveMode: false,
+      size: 224,
       maxDist: 84,
       orthoMaxDist: 78,
       orthoMaxSpan: 126,
       far: 105,
-      moveIntervalMs: 140,
-      stillIntervalMs: 650,
-      idleIntervalMs: 1400,
+      moveIntervalMs: 0,
+      stillIntervalMs: 480,
+      idleIntervalMs: 1200,
       isIdle: isIdle || isUnfocused,
     };
   }

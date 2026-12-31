@@ -364,8 +364,10 @@ export function addStandardTrackStadium(parent, {
   const texH = Math.round(outerD * PPM);
 
   const pal = trackColor === 'blue'
-    ? { laneA: '#4972a3', laneB: '#517cb0', dZone: '#cad2da' }
-    : { laneA: '#b4483c', laneB: '#c05144', dZone: '#c8584a' };
+    ? { laneA: '#4972a3', laneB: '#517cb0', dZone: '#cad2da', infield: '#588f3d', clay: false }
+    : trackColor === 'clay'
+      ? { laneA: '#beab8b', laneB: '#c7b595', dZone: '#c2b08e', infield: '#9da174', clay: true }
+      : { laneA: '#b4483c', laneB: '#c05144', dZone: '#c8584a', infield: '#588f3d', clay: false };
 
   const stadiumTex = makeSportsDataTexture(texW, texH, (ctx, cw, ch) => {
     const tcx = cw * 0.5, tcy = ch * 0.5;
@@ -419,21 +421,31 @@ export function addStandardTrackStadium(parent, {
     ctx.save();
     traceOval(rInner - 0.36, straightL);
     ctx.clip();
-    ctx.fillStyle = '#588f3d';
+    ctx.fillStyle = pal.infield;
     ctx.fillRect(0, 0, cw, ch);
 
-    // 确保足球场四角完全位于内草坪内
+    // 确保足球场四角完全位于内草坪内（煤渣/沙土训练场保留淡白场界与自然草土底色）
     const safeHalfW = Math.min(pitchW * 0.5, rInner - 1.2);
     const maxCornerZ = straightL * 0.5 + Math.sqrt(Math.max(1, (rInner - 1.2) ** 2 - safeHalfW ** 2));
     const safeHalfL = Math.min(pitchL * 0.5, maxCornerZ - 0.8);
-    drawFootballPitchMarkings(ctx, tcx, tcy, safeHalfW * 2, safeHalfL * 2, m, Math.max(1.5, 0.14 * PPM));
+    if (pal.clay) {
+      ctx.fillStyle = '#a89f78';
+      ctx.fillRect(tcx - m(safeHalfW), tcy - m(safeHalfL), m(safeHalfW * 2), m(safeHalfL * 2));
+      ctx.strokeStyle = 'rgba(244, 240, 228, 0.72)';
+      ctx.lineWidth = Math.max(1.4, 0.13 * PPM);
+      ctx.strokeRect(tcx - m(safeHalfW), tcy - m(safeHalfL), m(safeHalfW * 2), m(safeHalfL * 2));
+      ctx.beginPath(); ctx.moveTo(tcx - m(safeHalfW), tcy); ctx.lineTo(tcx + m(safeHalfW), tcy); ctx.stroke();
+      ctx.beginPath(); ctx.arc(tcx, tcy, m(8.5), 0, Math.PI * 2); ctx.stroke();
+    } else {
+      drawFootballPitchMarkings(ctx, tcx, tcy, safeHalfW * 2, safeHalfL * 2, m, Math.max(1.5, 0.14 * PPM));
+    }
     ctx.restore();
 
     // 细腻 EPDM 橡胶颗粒 + 草坪肌理（白分道线之前叠加）
-    applyMicroGranule(ctx, cw, ch, 8, trackColor === 'blue' ? 7711 : 8822);
+    applyMicroGranule(ctx, cw, ch, pal.clay ? 11 : 8, trackColor === 'blue' ? 7711 : 8822);
 
     // 8 道清晰 IAAF 白色分道线 + 终点线 + 起跑错位标记
-    ctx.strokeStyle = 'rgba(248, 250, 252, 0.92)';
+    ctx.strokeStyle = pal.clay ? 'rgba(246, 242, 232, 0.62)' : 'rgba(248, 250, 252, 0.92)';
     ctx.lineWidth = Math.max(1.25, 0.09 * PPM);
     for (let i = 0; i <= lanes; i++) {
       traceOval(rInner + i * laneW, straightL);

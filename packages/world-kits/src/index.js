@@ -27,3 +27,7 @@ export * from './interior-kit/index.js';
 export * from './blueprint-schema.js';
 export * from './campus-blueprint-builder.js';
 export * from './campus-site-compiler.js';
+export * from './campus-waterfowl.js';
+export * from './campus-clearance-guard.js';
+export * from './campus-cocreator-worldtex.js';
+export * from './campus-cocreator-loader.js';

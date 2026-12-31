@@ -107,6 +107,7 @@ Commands:
   iterate            --campus=<id> --round=<1|2|3> [--contact-sheet] [--out=<dir>]
   check              --campus=<id> [--all-gates] [--with-logic] [--with-xray] [--with-flicker] [--with-review]
   hygiene            Open-source secret / privacy / hardcoded-path scanner
+  ingest-pack        Validate hiunigo-pack/1.0 bundle & GLB (--pack=<json> [--glb=<glb>] [--verify-live])
   export-cocreator-kit Export self-contained ~1 MB standalone sandbox for one campus (--campus=<id> [--out=<dir>] [--no-zip])
   devlog             Append verified entry to docs/DEVLOG.md
   publish-git        Pre-commit & pre-push safety guard (default dry-run)`);
@@ -809,6 +810,7 @@ else if (cmd === 'road-xray') process.exit(runNodeScript(path.join(TOOLS_DIR, 'r
 else if (cmd === 'iterate') cmdIterate(opts);
 else if (cmd === 'check') cmdCheck(opts);
 else if (cmd === 'hygiene') process.exit(runNodeScript(path.join(TOOLS_DIR, 'hygiene_scan.mjs'), []).status);
+else if (cmd === 'ingest-pack') process.exit(runNodeScript(path.join(TOOLS_DIR, 'ingest_pack_gate.mjs'), passthrough, { timeoutMs: 300_000 }).status);
 else if (cmd === 'export-cocreator-kit') process.exit(runNodeScript(path.join(TOOLS_DIR, 'export_cocreator_kit.mjs'), passthrough, { timeoutMs: 60_000 }).status);
 else if (cmd === 'audit') process.exit(runNodeScript(path.join(TOOLS_DIR, 'audit_assets.mjs'), passthrough).status);
 else if (cmd === 'devlog') cmdDevlog(opts);

@@ -749,6 +749,22 @@ function createCenteredQuadGeo() {
   return geo;
 }
 
+let _sharedHeadAtlasTex = null;
+function getSharedDandelionHeadAtlasTexture() {
+  if (_sharedHeadAtlasTex) return _sharedHeadAtlasTex;
+  _sharedHeadAtlasTex = createDandelionHeadAtlasTexture();
+  if (_sharedHeadAtlasTex) _sharedHeadAtlasTex.userData._sharedSingleton = true;
+  return _sharedHeadAtlasTex;
+}
+
+let _sharedSeedTex = null;
+function getSharedDandelionSeedTexture() {
+  if (_sharedSeedTex) return _sharedSeedTex;
+  _sharedSeedTex = createDandelionSeedTexture();
+  if (_sharedSeedTex) _sharedSeedTex.userData._sharedSingleton = true;
+  return _sharedSeedTex;
+}
+
 function createCloverMaterial(sharedUniforms, playerUniform) {
   const leafTex = getSharedCloverLeafTexture();
   const mat = new THREE.ShaderMaterial({
@@ -888,6 +904,7 @@ function createCloverMaterial(sharedUniforms, playerUniform) {
     depthTest: true,
     depthWrite: true,
   });
+  mat.customProgramCacheKey = () => 'campus_clover_v1';
   mat.userData.noPixelShade = true;
   mat.userData._noVColBake = true;
   return mat;
@@ -1003,6 +1020,7 @@ function createDandelionPuffMaterial(atlasTex, sharedUniforms) {
     blendSrcAlpha: THREE.ZeroFactor,
     blendDstAlpha: THREE.OneFactor,
   });
+  mat.customProgramCacheKey = () => 'campus_dandelion_puff_v1';
   mat.userData.noPixelShade = true;
   mat.userData._noVColBake = true;
   return mat;
@@ -1096,9 +1114,101 @@ function createDandelionSeedMaterial(seedTex, sharedUniforms) {
     blendSrcAlpha: THREE.ZeroFactor,
     blendDstAlpha: THREE.OneFactor,
   });
+  mat.customProgramCacheKey = () => 'campus_dandelion_seed_v1';
   mat.userData.noPixelShade = true;
   mat.userData._noVColBake = true;
   return mat;
+}
+
+/**
+ * 为单校区挂载创建持久化共享四叶草/蒲公英/飞籽材质池：
+ *   - 供 prepareWarmup() 在首屏 compileAsync 时预编译并常驻 WebGLProgram 缓存（usedTimes >= 1，绝不被 warmup 销毁反手 gl.deleteProgram！）
+ *   - 供该校区全部景观点与动态分块复用同一材质实例，动态分块 LRU 回收时绝不误销毁共享材质！
+ */
+export function createCloverDandelionSharedMaterials(sharedUniforms) {
+  const playerUniform = { value: new THREE.Vector3(9999, 0, 9999) };
+  const materials = [];
+  const cloverMat = createCloverMaterial(sharedUniforms, playerUniform);
+  materials.push(cloverMat);
+  const headTex = getSharedDandelionHeadAtlasTexture();
+  const puffMat = headTex ? createDandelionPuffMaterial(headTex, sharedUniforms) : null;
+  if (puffMat) materials.push(puffMat);
+  const seedTex = getSharedDandelionSeedTexture();
+  const seedMat = seedTex ? createDandelionSeedMaterial(seedTex, sharedUniforms) : null;
+  if (seedMat) materials.push(seedMat);
+  return { cloverMat, puffMat, seedMat, playerUniform, materials };
+}
+
+/**
+ * 供首屏 compileAsync 并行预编译全部四叶草/蒲公英/飞籽着色器（零缩哑元，彻底消除进校 1~2s 后动态建块触发的 2~7s getProgramParameter 卡顿）
+ */
+export function createCloverDandelionWarmupMeshes(sharedUniforms, sharedMats = null) {
+  const zeroMat = new THREE.Matrix4().makeScale(0, 0, 0);
+  const white = new THREE.Color(1, 1, 1);
+  const dummyPlayer = sharedMats?.playerUniform || { value: new THREE.Vector3(9999, 0, 9999) };
+  const meshes = [];
+  const geos = [];
+  const ownedMats = [];
+
+  const cloverGeo = create3DFourLeafCloverGeometry();
+  cloverGeo.setAttribute('aCloverMeta', new THREE.InstancedBufferAttribute(new Float32Array(4), 4));
+  const cloverMat = sharedMats?.cloverMat || createCloverMaterial(sharedUniforms, dummyPlayer);
+  geos.push(cloverGeo);
+  if (!sharedMats?.cloverMat) ownedMats.push(cloverMat);
+  const imClover = new THREE.InstancedMesh(cloverGeo, cloverMat, 1);
+  imClover.castShadow = false;
+  imClover.receiveShadow = false;
+  imClover.frustumCulled = false;
+  imClover.setMatrixAt(0, zeroMat);
+  imClover.setColorAt(0, white);
+  meshes.push(imClover);
+
+  const stemGeo = createDandelionStemGeometry();
+  stemGeo.setAttribute('aCloverMeta', new THREE.InstancedBufferAttribute(new Float32Array(4), 4));
+  geos.push(stemGeo);
+  const imStem = new THREE.InstancedMesh(stemGeo, cloverMat, 1);
+  imStem.castShadow = false;
+  imStem.receiveShadow = false;
+  imStem.frustumCulled = false;
+  imStem.setMatrixAt(0, zeroMat);
+  meshes.push(imStem);
+
+  const puffMat = sharedMats?.puffMat || (getSharedDandelionHeadAtlasTexture() ? createDandelionPuffMaterial(getSharedDandelionHeadAtlasTexture(), sharedUniforms) : null);
+  if (puffMat) {
+    const puffGeo = createCenteredQuadGeo();
+    puffGeo.setAttribute('aPuffInfo', new THREE.InstancedBufferAttribute(new Float32Array(4), 4));
+    geos.push(puffGeo);
+    if (!sharedMats?.puffMat) ownedMats.push(puffMat);
+    const imPuff = new THREE.InstancedMesh(puffGeo, puffMat, 1);
+    imPuff.castShadow = false;
+    imPuff.receiveShadow = false;
+    imPuff.frustumCulled = false;
+    imPuff.setMatrixAt(0, zeroMat);
+    meshes.push(imPuff);
+  }
+
+  const seedMat = sharedMats?.seedMat || (getSharedDandelionSeedTexture() ? createDandelionSeedMaterial(getSharedDandelionSeedTexture(), sharedUniforms) : null);
+  if (seedMat) {
+    const seedGeo = createCenteredQuadGeo();
+    seedGeo.setAttribute('aSeedDyn', new THREE.InstancedBufferAttribute(new Float32Array(4), 4));
+    geos.push(seedGeo);
+    if (!sharedMats?.seedMat) ownedMats.push(seedMat);
+    const imSeed = new THREE.InstancedMesh(seedGeo, seedMat, 1);
+    imSeed.castShadow = false;
+    imSeed.receiveShadow = false;
+    imSeed.frustumCulled = false;
+    imSeed.setMatrixAt(0, zeroMat);
+    meshes.push(imSeed);
+  }
+
+  return {
+    meshes,
+    dispose: () => {
+      for (let i = 0; i < geos.length; i++) { try { geos[i].dispose(); } catch {} }
+      // 严禁销毁 sharedMats（由校区级 materials 统一保活），否则 Three.js programCache.releaseProgram 会立即 gl.deleteProgram 导致进图后重编卡顿！
+      for (let i = 0; i < ownedMats.length; i++) { try { ownedMats[i].dispose(); } catch {} }
+    },
+  };
 }
 
 /**
@@ -1109,6 +1219,7 @@ export function buildGreenGardenCloverDandelions({
   grid,
   sampleGrid,
   sharedUniforms,
+  sharedMats = null,
   ggSphere,
   geometries,
   materials,
@@ -1125,7 +1236,7 @@ export function buildGreenGardenCloverDandelions({
 }) {
   const allPatches = (Array.isArray(extraPatches) && extraPatches.length > 0) ? [...patches, ...extraPatches] : patches;
   const rnd = mulberry32(seed);
-  const playerUniform = { value: new THREE.Vector3(9999, 0, 9999) };
+  const playerUniform = sharedMats?.playerUniform || { value: new THREE.Vector3(9999, 0, 9999) };
 
   const cloverItems = [];
   const dandelionNodes = []; // 包含白绒球（可吹散）与黄蒲公英花（装饰）
@@ -1285,8 +1396,8 @@ export function buildGreenGardenCloverDandelions({
     clGeo.boundingSphere = ggSphere.clone();
     geometries.push(clGeo);
 
-    const clMat = createCloverMaterial(sharedUniforms, playerUniform);
-    materials.push(clMat);
+    const clMat = sharedMats?.cloverMat || createCloverMaterial(sharedUniforms, playerUniform);
+    if (!sharedMats?.cloverMat) materials.push(clMat);
 
     const clMesh = new THREE.InstancedMesh(clGeo, clMat, cloverItems.length);
     clMesh.name = `${prefix}_CloverBeds`;
@@ -1332,8 +1443,8 @@ export function buildGreenGardenCloverDandelions({
     stemGeo.boundingSphere = ggSphere.clone();
     geometries.push(stemGeo);
 
-    const stemMat = createCloverMaterial(sharedUniforms, playerUniform);
-    materials.push(stemMat);
+    const stemMat = sharedMats?.cloverMat || createCloverMaterial(sharedUniforms, playerUniform);
+    if (!sharedMats?.cloverMat) materials.push(stemMat);
 
     stemMesh = new THREE.InstancedMesh(stemGeo, stemMat, dandelionNodes.length);
     stemMesh.name = `${prefix}_DandelionStems`;
@@ -1346,9 +1457,8 @@ export function buildGreenGardenCloverDandelions({
     stemMesh.userData.noBuildingFade = true;
     stemMesh.matrixAutoUpdate = false;
 
-    const headTex = createDandelionHeadAtlasTexture();
+    const headTex = getSharedDandelionHeadAtlasTexture();
     if (headTex) {
-      textures.push(headTex);
       const puffGeo = createCenteredQuadGeo();
       const pInfo = new Float32Array(dandelionNodes.length * 4);
       for (let i = 0; i < dandelionNodes.length; i++) {
@@ -1362,8 +1472,8 @@ export function buildGreenGardenCloverDandelions({
       puffGeo.boundingSphere = ggSphere.clone();
       geometries.push(puffGeo);
 
-      const puffMat = createDandelionPuffMaterial(headTex, sharedUniforms);
-      materials.push(puffMat);
+      const puffMat = sharedMats?.puffMat || createDandelionPuffMaterial(headTex, sharedUniforms);
+      if (!sharedMats?.puffMat) materials.push(puffMat);
 
       puffMesh = new THREE.InstancedMesh(puffGeo, puffMat, dandelionNodes.length);
       puffMesh.name = `${prefix}_DandelionPuffs`;
@@ -1396,9 +1506,8 @@ export function buildGreenGardenCloverDandelions({
   let seedDynAttr = null;
   const seedDynArr = new Float32Array(MAX_SEEDS * 4);
 
-  const seedTex = createDandelionSeedTexture();
+  const seedTex = getSharedDandelionSeedTexture();
   if (seedTex) {
-    textures.push(seedTex);
     const seedGeo = createCenteredQuadGeo();
     seedDynAttr = new THREE.InstancedBufferAttribute(seedDynArr, 4);
     seedDynAttr.setUsage(THREE.DynamicDrawUsage);
@@ -1406,8 +1515,8 @@ export function buildGreenGardenCloverDandelions({
     seedGeo.boundingSphere = ggSphere.clone();
     geometries.push(seedGeo);
 
-    const seedMat = createDandelionSeedMaterial(seedTex, sharedUniforms);
-    materials.push(seedMat);
+    const seedMat = sharedMats?.seedMat || createDandelionSeedMaterial(seedTex, sharedUniforms);
+    if (!sharedMats?.seedMat) materials.push(seedMat);
 
     seedMesh = new THREE.InstancedMesh(seedGeo, seedMat, MAX_SEEDS);
     seedMesh.name = `${prefix}_DandelionSeeds`;

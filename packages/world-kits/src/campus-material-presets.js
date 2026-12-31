@@ -416,7 +416,7 @@ const _texCache = new Map();
 
 function _buildWatercolorDataTexture(spec, baseColor, { repeatX = 1, repeatY = 1, seed = 42, disposable = true } = {}) {
   const cacheKey = `${spec.pattern}|${baseColor.toString(16)}|${spec.gridCells || spec.cols || 16}|${seed}|${repeatX}x${repeatY}`;
-  if (!disposable && _texCache.has(cacheKey)) return _texCache.get(cacheKey);
+  if (_texCache.has(cacheKey)) return _texCache.get(cacheKey);
 
   const size = 128;
   const data = new Uint8Array(size * size * 4);
@@ -546,10 +546,14 @@ function _buildWatercolorDataTexture(spec, baseColor, { repeatX = 1, repeatY = 1
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
   if ('SRGBColorSpace' in THREE) tex.colorSpace = THREE.SRGBColorSpace;
-  if (disposable) tex.userData = { _disposableCampusTex: true };
   tex.needsUpdate = true;
 
-  if (!disposable) _texCache.set(cacheKey, tex);
+  if (_texCache.size < 256) {
+    tex.userData = { ...(tex.userData || {}), _sharedSingleton: true };
+    _texCache.set(cacheKey, tex);
+  } else if (disposable) {
+    tex.userData = { ...(tex.userData || {}), _disposableCampusTex: true };
+  }
   return tex;
 }
 
