@@ -6,7 +6,8 @@ import {
 } from '/packages/avatar-studio/src/character.js';
 import { applyAliveIdlePose, smoothRigPoseTransition } from '/packages/avatar-studio/src/pixel-rig-motion.js';
 import { createSuit } from './suit.js';
-import { suits, makeIcon } from './faces.js';
+import { suits } from './collection.js';
+import { renderCards } from './studio.js';
 
 const PLUSH_POSES = new Set(['wave', 'dance', 'clap', 'bow', 'cheer', 'sit', 'laugh', 'shrug', 'sleep']);
 
@@ -23,14 +24,16 @@ export function mountFittingRoom({ player, controls, fpCtrl, leaveFirstPerson, i
     <button class="m-reopen">人偶服</button>
     <div class="m-closet">
       <div class="m-title"><strong>人偶试衣间</strong><button class="m-close" aria-label="收起试衣间" title="收起试衣间">−</button></div>
-      <div class="m-choices"></div>
+      <div class="m-summary"><button class="m-prev" aria-label="上一套" title="上一套">‹</button><div aria-live="polite"><strong></strong><small></small></div><button class="m-next" aria-label="下一套" title="下一套">›</button></div>
+      <div class="m-choices" aria-label="可选人偶服"></div>
       <div class="m-tools"><button data-pose="wave">招手</button><button data-pose="dance">跳舞</button><button class="m-front">正面</button></div>
-      <div class="m-footer"><button class="m-reset">脱下</button><button class="m-roam">逛校园　→</button></div>
+      <div class="m-footer"><button class="m-reset">脱下</button><a href="/mascots.html">图鉴</a><button class="m-roam">逛校园</button></div>
     </div>
     <div class="m-tips"><span>拖动旋转 · 滚轮缩放</span><span>WASD 移动 · Shift 跑步</span></div>`;
   document.body.append(desk);
   const find = (s) => desk.querySelector(s);
   const buttons = new Map();
+  const cards = [];
   let suit,
     worn = '',
     elapsed = 0,
@@ -54,16 +57,20 @@ export function mountFittingRoom({ player, controls, fpCtrl, leaveFirstPerson, i
     player.facingYaw = yaw;
     player.human.rotation.y = player.silhouette.rotation.y = yaw;
     const portrait = matchMedia('(max-width:680px) and (orientation:portrait)').matches;
-    const range = portrait ? 6.45 : 4.85;
-    controls.target.set(p.x, p.y + (portrait ? 0.73 : 1.07), p.z);
+    const range = portrait
+      ? Math.max(6.55, 4.7 / (1 - 230 / Math.max(440, innerHeight)))
+      : Math.max(4.85, (3.6 * innerHeight) / (innerWidth - 210));
+    controls.target.set(p.x, p.y + (portrait ? 1.1 - (range * 0.65 * 116) / innerHeight : 1.07), p.z);
     cam.position.set(p.x + range * Math.sin(yaw), controls.target.y + 0.68, p.z + range * Math.cos(yaw));
     syncProjection();
     controls.update();
   }
   function showRoom(open) {
     document.body.classList.toggle('mascot-fitting', open);
-    if (open) frameFront();
-    else if (!fpCtrl.isActive()) {
+    if (open) {
+      frameFront();
+      reveal();
+    } else if (!fpCtrl.isActive()) {
       const p = player.position;
       controls.target.set(p.x, p.y + 1, p.z);
       const cam = controls.object;
@@ -87,30 +94,59 @@ export function mountFittingRoom({ player, controls, fpCtrl, leaveFirstPerson, i
       resetNeutralPose(player.human.userData.limbs);
       for (const [key, btn] of buttons) btn.setAttribute('aria-pressed', String(worn === key));
       find('.m-reset').disabled = !worn;
+      const current = suits.find((item) => item.id === worn);
+      find('.m-summary strong').textContent = current?.name ?? '原角色';
+      find('.m-summary small').textContent = current?.school ?? '选择人偶服试穿';
+      if (current) {
+        const b = buttons.get(worn);
+        const list = find('.m-choices');
+        const top = b.offsetTop,
+          bottom = top + b.offsetHeight;
+        if (top < list.scrollTop) list.scrollTop = top;
+        else if (bottom > list.scrollTop + list.clientHeight) list.scrollTop = bottom - list.clientHeight;
+        const url = new URL(location.href);
+        url.searchParams.set('mascot', worn);
+        history.replaceState(null, '', url);
+      }
     }
     frameFront();
   }
-  for (const { id, name, school } of suits) {
+  for (const { id, name, school, index } of suits) {
     const button = document.createElement('button');
+    const canvas = document.createElement('canvas');
+    canvas.dataset.index = index;
     const caption = document.createElement('span');
-    const title = document.createElement('strong');
-    const byline = document.createElement('small');
-    title.textContent = name;
-    byline.textContent = school;
-    caption.append(title, byline);
-    button.append(makeIcon(id), caption);
+    caption.textContent = name;
+    button.title = name + ' · ' + school;
+    button.append(canvas, caption);
     button.dataset.suit = id;
     button.onclick = () => putOn(id);
     find('.m-choices').append(button);
+    cards.push({ id, canvas });
     buttons.set(id, button);
   }
+  const step = (delta) => {
+    const index = suits.findIndex((item) => item.id === worn);
+    putOn(suits[index < 0 ? (delta < 0 ? suits.length - 1 : 0) : (index + delta + suits.length) % suits.length].id);
+  };
+  find('.m-prev').onclick = () => step(-1);
+  find('.m-next').onclick = () => step(1);
+  function reveal() {
+    const selected = buttons.get(worn);
+    if (selected) selected.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }
+  css.addEventListener('load', reveal, { once: true });
+  requestAnimationFrame(() => {
+    reveal();
+    renderCards(cards, { size: 112, portrait: true });
+  });
   for (const btn of poses) btn.onclick = () => player.setAction(btn.dataset.pose, { toggle: true, silentNet: true });
   find('.m-reset').onclick = () => putOn('');
   find('.m-front').onclick = frameFront;
   find('.m-reopen').onclick = () => showRoom(true);
   find('.m-close').onclick = find('.m-roam').onclick = () => showRoom(false);
   document.body.classList.add('mascot-fitting');
-  putOn(buttons.has(initial) ? initial : 'rabbit');
+  putOn(buttons.has(initial) ? initial : 'goose');
   matchMedia('(max-width:680px) and (orientation:portrait)').addEventListener('change', () => {
     if (!fpCtrl.isActive() && document.body.classList.contains('mascot-fitting')) frameFront();
   });

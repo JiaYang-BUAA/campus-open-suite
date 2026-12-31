@@ -3,13 +3,11 @@
 import * as THREE from '/vendor/three/build/three.module.js';
 
 const fur = { rabbit: '#fffaf3', deer: '#935294', cat: '#a2a2af' };
-export const suits = [
-  { id: 'rabbit', name: '兔升升', school: '空间与地球科学学院' },
-  { id: 'cat', name: '软件报国喵', school: '软件学院' },
-  { id: 'deer', name: '士小嘉', school: '士嘉书院' },
-];
+import { patterns } from './collection.js';
+import { paintFace } from './expressions.js';
 
 function portrait(ctx, id, blink) {
+  if (patterns[id]) return paintFace(ctx, id, blink);
   const ink = id === 'deer' ? '#402043' : '#282036';
   const ellipse = (x, y, w, h, c) => {
     ctx.fillStyle = c;
@@ -107,6 +105,9 @@ export function faceAtlas(id) {
   for (let frame = 0; frame < 2; frame++) {
     ctx.save();
     ctx.translate(frame * 64, 0);
+    ctx.beginPath();
+    ctx.rect(0, 0, 64, 64);
+    ctx.clip();
     portrait(ctx, id, frame === 1);
     ctx.restore();
   }
@@ -115,42 +116,4 @@ export function faceAtlas(id) {
   texture.magFilter = texture.minFilter = THREE.NearestFilter;
   texture.generateMipmaps = false;
   return texture;
-}
-
-// Same portrait for the wardrobe selectors, with a hat/ear outline.
-export function makeIcon(id) {
-  const c = document.createElement('canvas');
-  c.width = c.height = 80;
-  const ctx = c.getContext('2d');
-  const oval = (x, y, r, h, tilt, color) => {
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.ellipse(x, y, r, h, tilt, 0, Math.PI * 2);
-    ctx.fill();
-  };
-  const base = fur[id];
-  oval(40, 46, 33, 29, 0, '#456078');
-  for (const s of [-1, 1]) {
-    if (id === 'rabbit') {
-      oval(40 + s * 20, 19, 7, 19, s < 0 ? -1.06 : -0.3, base);
-      oval(40 + s * 20, 19, 3.7, 15, s < 0 ? -1.06 : -0.3, '#fdadad');
-      oval(40 + s * 31, 47, 8, 11, 0, '#467fc0');
-    } else {
-      oval(40 + s * 25, 25, 10, 18, -s * (id === 'deer' ? 0.99 : 0.61), base);
-      oval(40 + s * 25, 25, 6, 13, -s * (id === 'deer' ? 0.99 : 0.61), '#f3a5bc');
-      if (id === 'deer') {
-        oval(40 + s * 10, 15, 4, 13, s * 0.15, '#bb416b');
-        oval(40 + s * 15, 16, 4, 7, s * 0.82, '#bb416b');
-      }
-    }
-  }
-  ctx.save();
-  ctx.beginPath();
-  ctx.ellipse(40, 46, 31, 27, 0, 0, 2 * Math.PI);
-  ctx.clip();
-  ctx.translate(8, 14);
-  portrait(ctx, id, false);
-  ctx.restore();
-  if (id === 'cat') oval(34, 16, 17, 7, -0.15, '#254d88');
-  return c;
 }

@@ -1,6 +1,12 @@
 import * as THREE from '/vendor/three/build/three.module.js';
 import { mergeGeometries } from '/vendor/three/examples/jsm/utils/BufferGeometryUtils.js';
 import { faceAtlas } from './faces.js';
+import { patterns } from './collection.js';
+import { detail as birds } from './birds.js';
+import { detail as woodland } from './woodland.js';
+import { detail as sky } from './sky.js';
+
+const decorate = { birds, woodland, sky };
 
 // All dimensions in metres. Local +Z faces forward. Keep the stock leg lengths
 // and shoe bottom so the stride solver can ground both feet without a new IK rig.
@@ -106,11 +112,12 @@ export function createSuit(id) {
   const rabbit = id === 'rabbit',
     deer = id === 'deer',
     cat = id === 'cat';
-  const base = deer ? lilac : ivory,
-    paw = deer ? grape : cat ? silver : ivory;
-  const seam = deer ? '#ab5c98' : cat ? '#74778e' : blue;
+  const pattern = patterns[id];
+  const base = pattern?.coat ?? (deer ? lilac : ivory);
+  const paw = pattern?.hand ?? (deer ? grape : cat ? silver : ivory);
+  const seam = pattern?.pants ?? (deer ? '#ab5c98' : cat ? '#74778e' : blue);
   pad(upperBody, base, 0, 0.17, 0, 0.585, 0.72, 0.49, 2.5, 0, 0.08);
-  pad(upperBody, deer ? '#ffdfd3' : ivory, 0, 0.155, 0.156, 0.425, 0.56, 0.24, 2.3);
+  pad(upperBody, pattern?.bib ?? (deer ? '#ffdfd3' : ivory), 0, 0.155, 0.156, 0.425, 0.56, 0.24, 2.3);
   pad(headGroup, mask, 0, 0.372, 0, rabbit ? 1.05 : 0.99, rabbit ? 0.895 : 0.839, 0.84, rabbit ? 2.55 : 2.4);
 
   for (const s of [-1, 1]) {
@@ -119,16 +126,26 @@ export function createSuit(id) {
     const calf = (limbs['shin' + side] = joint(leg, 'shin' + side, 0, -0.319));
     const arm = (limbs['arm' + side] = joint(upperBody, 'arm' + side, s * 0.311, 0.382));
     const cuff = (limbs['forearm' + side] = joint(arm, 'forearm' + side, 0, -0.217));
-    pad(leg, base, 0, -0.15, 0, 0.273, 0.421, 0.334, 2.85);
-    pad(calf, deer ? grape : base, 0, -0.084, 0, 0.262, 0.31, 0.306, 3);
-    pad(calf, paw, 0, -0.206, 0.047, 0.302, 0.213, 0.408, 3.3);
-    pad(calf, deer ? '#3e234e' : cat ? '#565e76' : '#4974ac', 0, -0.289, 0.047, 0.301, 0.06, 0.406, 4.1);
+    pad(leg, pattern?.pants ?? base, 0, -0.15, 0, 0.273, 0.421, 0.334, 2.85);
+    pad(calf, pattern?.pants ?? (deer ? grape : base), 0, -0.084, 0, 0.262, 0.31, 0.306, 3);
+    pad(calf, pattern?.boot ?? paw, 0, -0.206, 0.047, 0.302, 0.213, 0.408, 3.3);
+    pad(
+      calf,
+      pattern?.sole ?? (deer ? '#3e234e' : cat ? '#565e76' : '#4974ac'),
+      0,
+      -0.289,
+      0.047,
+      0.301,
+      0.06,
+      0.406,
+      4.1,
+    );
     pad(calf, seam, 0, -0.095, 0, 0.268, 0.041, 0.31, 3);
-    pad(arm, cat ? navy : base, 0, -0.079, 0, 0.228, 0.351, 0.298, 2.55);
-    pad(cuff, cat ? blue : base, 0, -0.05, 0, 0.221, 0.243, 0.246, 2.6);
+    pad(arm, pattern?.sleeve ?? (cat ? navy : base), 0, -0.079, 0, 0.228, 0.351, 0.298, 2.55);
+    pad(cuff, pattern?.sleeve ?? (cat ? blue : base), 0, -0.05, 0, 0.221, 0.243, 0.246, 2.6);
     pad(cuff, paw, 0, -0.177, 0.01, 0.243, 0.256, 0.258, 2.4);
     pad(cuff, paw, -s * 0.09, -0.155, 0.086, 0.122, 0.146, 0.128);
-    pad(cuff, cat ? navy : deer ? grape : blue, 0, -0.067, 0, 0.241, 0.063, 0.259, 3);
+    pad(cuff, pattern?.trim ?? (cat ? navy : deer ? grape : blue), 0, -0.067, 0, 0.241, 0.063, 0.259, 3);
     if (rabbit) {
       pad(cuff, cyan, 0, -0.02, 0, 0.233, 0.025, 0.253, 3);
       pad(arm, blue, s * 0.102, -0.062, 0.001, 0.036, 0.119, 0.125, 2.5);
@@ -188,7 +205,9 @@ export function createSuit(id) {
       pad(upperBody, '#ffdfb0', s * 0.055, 0.313, 0.297, 0.1, 0.097, 0.014, 4, s * 0.156);
     }
     pad(upperBody, '#ffd8dc', 0, -0.03, -0.254, 0.213, 0.2, 0.202, 2.2);
-  } else {
+  } else if (pattern) {
+    decorate[pattern.group]({ id, pad, bob, joint, headGroup, upperBody, limbs });
+  } else if (cat) {
     const cap = joint(headGroup, 'beret', -0.124, 0.773, 0.105);
     cap.rotation.z = 0.172;
     pad(cap, navy, 0, 0, 0, 0.523, 0.124, 0.45, 2.75);
